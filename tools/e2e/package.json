@@ -1,0 +1,14 @@
+{
+  "name": "experiment4-platform-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "实验四平台无头浏览器冒烟与交互验收（使用本机 Chrome/Edge，不下载浏览器）",
+  "scripts": {
+    "smoke": "node smoke.mjs",
+    "interactions": "node interactions.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

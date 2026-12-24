@@ -1,0 +1,16 @@
+# 本地依赖与测试产物
+node_modules/
+tools/e2e/node_modules/
+tools/e2e/smoke.out.txt
+tools/e2e/pnpm-lock.yaml
+
+# Python / 编辑器 / 系统临时文件
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+*.log
+
+# 临时报告生成文件
+docs/screenshots/_*
