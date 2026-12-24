@@ -22,7 +22,7 @@
   M.forEach(function (m) { byId[m.id] = m; });
 
   var FONT = "'Microsoft YaHei','PingFang SC','Noto Sans SC','Segoe UI',sans-serif";
-  var BUILD_LABEL = '构建 2026-12-24 · 报告';
+  var BUILD_LABEL = '构建 2026-12-24 · Excel 0.20.3';
   var REGION_META = {
     west: { label: '西部', color: '#2563eb', ink: '#1d4ed8', soft: '#eff6ff' },
     central: { label: '中部', color: '#14b8a6', ink: '#0f766e', soft: '#f0fdfa' },
@@ -2614,7 +2614,7 @@
       '<li><b>样本边界：</b>n = ' + S.n + '（当前范围；全量 9 馆），单年 2024；2019—2023 仅趋势参考；不进行因果推断，也不将模拟结果当作政策预测。</li>' +
       (hasImp ? '<li><b>导入数据：</b>用户主动导入，字段映射、单位换算与补助估算均由平台按约定规则处理；不代表官方馆情统计，导出后仅作为本报告快照。</li>' : '') +
       '<li><b>取整说明：</b>页面与报告展示值做四舍五入；合计由未取整数计算后展示，个别分项相加与合计可能存在 0.1 的显示尾差。</li>' +
-      '<li><b>可复现性：</b>平台数据经 <code>tools/validate.py</code> 48 项复算；交互与导出流程经 162 项无头浏览器检查；原始来源见上表与平台「数据说明」页。</li>' +
+      '<li><b>可复现性：</b>平台数据经 <code>tools/validate.py</code> 48 项复算；交互与导出流程经 169 项无头浏览器检查；Excel 解析采用本地 SheetJS CE 0.20.3（Apache-2.0，已修复旧版依赖漏洞）；原始来源见上表与平台「数据说明」页。</li>' +
       '</ol>';
     var sec07 = sec('sec-07', '07', '数据口径、来源与使用边界', '本报告为规则计算与描述性比较，不构成因果结论或政策建议；数据来源与待确认事项如下。',
       '<h3 class="r-subhead">数据来源</h3>' + sourceTable + dataNotes);

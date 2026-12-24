@@ -397,6 +397,7 @@ try {
   check('CSV file upload imports museum', imp3.rows.length === 1 && imp3.rows[0].name === '文件导入馆' && Math.abs(imp3.rows[0].unit - 2) < 0.001 && imp3.fileName === '导入测试.csv', JSON.stringify(imp3));
   await page.click('[data-action="import-clear"]');
   await page.waitForTimeout(400);
+  check('SheetJS Excel parser upgraded to 0.20.3', await page.evaluate(() => !!(window.XLSX && window.XLSX.version === '0.20.3')));
   const xlsxPath = fileURLToPath(new URL('../../docs/导入测试数据_虚构博物馆.xlsx', import.meta.url));
   await page.setInputFiles('#importFile', xlsxPath);
   await page.waitForTimeout(1000);
