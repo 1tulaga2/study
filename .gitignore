@@ -3,6 +3,9 @@ node_modules/
 tools/e2e/node_modules/
 tools/e2e/smoke.out.txt
 tools/e2e/pnpm-lock.yaml
+.idea/
+.vs/
+.vscode/
 
 # Python / 编辑器 / 系统临时文件
 __pycache__/
