@@ -36,8 +36,13 @@
 
 ## 1. 快速打开
 
-**离线直接打开（推荐）**：双击 `site/index.html`，默认进入“首页”。  
+**在线访问（GitHub Pages）**：<https://1tulaga2.github.io/study/>  
+根路径 `index.html` 会自动跳转到平台本体 `site/index.html` 并保留 hash 路由；源码与提交记录见 <https://github.com/1tulaga2/study>。
+
+**离线直接打开（推荐，答辩现场备用）**：双击 `site/index.html`，默认进入“首页”。  
 页面不依赖网络或服务器，ECharts、数据、样式均为本地文件；从首页或顶部导航可进入总览与各分析模块。
+
+> 在线版由 GitHub Pages 从 `main` 分支根目录发布（`.nojekyll` 关闭 Jekyll）；修改 `site/` 并推送到 `main` 后会自动重新部署。根目录 `index.html` 仅作为跳转入口，平台本体仍在 `site/`。
 
 可选本地 HTTP 服务（避免个别浏览器对 `file://` 的限制）：
 
