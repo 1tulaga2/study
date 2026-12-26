@@ -1,6 +1,7 @@
-/* 实验四 · 黄河九省省级馆免费开放补助分析平台
+/* 实验四 · 黄河九省重点博物馆客流与财政拨款分析平台
  * 纯静态、无外部依赖（ECharts 5.5.1 本地文件），file:// 可直接打开。
- * 页面：总览 / M1 单位补助排名 / M2 份额偏离 / M3 分担结构 / M4 重分配模拟 / 馆详情 / 数据说明
+ * 数据：11 馆 2019—2025 观众量 + 一般公共预算财政拨款收入（154 格完整面板，含 AI 估算标注）
+ * 页面：总览 / M1 单位拨款排名 / M2 份额偏离 / M3 年度变化 / M4 重分配模拟 / 馆详情 / 数据说明
  */
 (function () {
   'use strict';
@@ -18,11 +19,12 @@
   var M = D.museums;
   var META = D.meta;
   var SOURCES = D.sources || [];
+  var ALLIANCE = D.alliance || { visitors: [], funding: [] };
   var byId = {};
   M.forEach(function (m) { byId[m.id] = m; });
 
   var FONT = "'Microsoft YaHei','PingFang SC','Noto Sans SC','Segoe UI',sans-serif";
-  var BUILD_LABEL = '构建 2026-12-24 · Excel 0.20.3';
+  var BUILD_LABEL = '构建 2026-12-26 · 正式数据版 v2.0';
   var REGION_META = {
     west: { label: '西部', color: '#2563eb', ink: '#1d4ed8', soft: '#eff6ff' },
     central: { label: '中部', color: '#14b8a6', ink: '#0f766e', soft: '#f0fdfa' },
@@ -33,19 +35,26 @@
   var REF_TEXT = '#be123c';
   var IMPORT_COLOR = '#7c3aed';
   var IMPORT_TEXT = '#6d28d9';
-  var TIER_OPTIONS = [
-    { key: 'all', label: '全部', title: '全部分担档次' },
-    { key: 'west80', label: '80% · 20%', title: '西部 80/20（中央 400 万 · 地方 100 万）' },
-    { key: 'central60', label: '60% · 40%', title: '中部 60/40（中央 300 万 · 地方 200 万）' },
-    { key: 'east50', label: '50% · 50%', title: '东部 50/50（中央 250 万 · 地方 250 万）' }
+  var CATEGORY_OPTIONS = [
+    { key: 'all', label: '全部', title: '全部馆类' },
+    { key: 'provincial', label: '九省省级馆', title: '沿黄九省 9 家省级馆' },
+    { key: 'key', label: '扩展重点馆', title: '秦始皇帝陵博物院、孔子博物馆 2 家扩展重点馆' },
+    { key: 'comparable6', label: '6 家可比馆', title: '陕历博、山西、山东、四川、宁夏、孔子；2022—2025 财政趋势口径（无 AI、无一次性）' }
+  ];
+  var NATURE_OPTIONS = [
+    { key: 'all', label: '全部（含AI）', title: '包含实测、原有推算与 AI 估算' },
+    { key: 'nonAI', label: '实测+原有推算', title: '剔除 AI 估算' },
+    { key: 'ai', label: '仅AI估算', title: '只保留含 AI 估算的馆年' }
   ];
   var MUSEUM_COLORS = {
     qinghai: '#2563eb', ningxia: '#0891b2', sichuan: '#7c3aed', neimenggu: '#0d9488',
-    gansu: '#65a30d', shandong: '#f59e0b', henan: '#ea580c', shanxi: '#db2777', shaanxi: '#e11d48'
+    gansu: '#65a30d', shandong: '#f59e0b', henan: '#ea580c', shanxi: '#db2777', shaanxi: '#e11d48',
+    qinling: '#be123c', kongzi: '#9333ea'
   };
   var MUSEUM_LABEL_COLORS = {
     qinghai: '#fff', ningxia: '#fff', sichuan: '#fff', neimenggu: '#fff', gansu: '#1a2e05',
-    shandong: '#422006', henan: '#431407', shanxi: '#fff', shaanxi: '#fff'
+    shandong: '#422006', henan: '#431407', shanxi: '#fff', shaanxi: '#fff',
+    qinling: '#fff', kongzi: '#fff'
   };
   var DEV_COLORS = { flat: '#64748b', need: '#7c3aed', 'need-sig': '#6d28d9', rich: '#0891b2', 'rich-sig': '#0e7490' };
   var DEV_BAR_COLORS = { flat: '#cbd5e1', need: '#a78bfa', 'need-sig': '#7c3aed', rich: '#67e8f9', 'rich-sig': '#06b6d4' };
@@ -121,7 +130,7 @@
   }
 
   // ---------- 状态 / URL ----------
-  var state = { page: 'home', museums: [], region: 'all', tier: 'all', w: 1, drill: null, m: null };
+  var state = { page: 'home', museums: [], region: 'all', category: 'all', year: 2025, nature: 'all', w: 1, drill: null, m: null };
   var ui = { msOpen: false, msSearch: '', msFocus: false, sorts: {}, detailBackHash: null, smCollapsedIds: {}, importText: '', importFileName: '' };
   var importState = { rows: [], errors: [], warnings: [], fileName: '', hasData: false };
   var DEFAULT_LINE_STYLE = { colorMode: 'region', color: '#7c3aed', type: 'solid', width: 2.2, smooth: true, symbol: 'circle' };
@@ -159,19 +168,98 @@
   var shellBuilt = false;
   var lastRenderedPage = null;
 
+  function categoryMatches(m) {
+    if (state.category === 'all') return true;
+    if (state.category === 'comparable6') return !!m.comparable6;
+    return m.categoryKey === state.category;
+  }
   function baseMuseums() {
     return M.filter(function (m) {
-      return (state.region === 'all' || m.regionKey === state.region) && (state.tier === 'all' || m.tierKey === state.tier);
+      return (state.region === 'all' || m.regionKey === state.region) && categoryMatches(m);
     });
   }
   function pruneMuseums() {
     state.museums = state.museums.filter(function (id) {
       var m = byId[id];
-      return m && (state.region === 'all' || m.regionKey === state.region) && (state.tier === 'all' || m.tierKey === state.tier);
+      return m && (state.region === 'all' || m.regionKey === state.region) && categoryMatches(m);
     });
   }
+  // 把完整序列切成“当前年份”的馆年视图；保留完整 history/fiscalHistory 供趋势图使用。
+  function yearMuseum(m, year) {
+    var h = (m.history || []).filter(function (x) { return x.year === year; })[0] || null;
+    var f = (m.fiscalHistory || []).filter(function (x) { return x.year === year; })[0] || null;
+    var view = {};
+    Object.keys(m).forEach(function (k) { view[k] = m[k]; });
+    view.year = year;
+    view.visitors = h ? h.visitors : null;
+    view.visitorNature = h ? (h.dataNature || h.quality || '未取得') : '未取得';
+    view.visitorQuality = view.visitorNature;
+    view.visitorMeta = h;
+    view.visitorSource = h ? h.sourceId : '';
+    view.visitorNote = h ? h.note : '';
+    view.fiscalWan = f ? f.valueWan : null;
+    view.fiscalNature = f ? (f.dataNature || f.quality || '未取得') : '未取得';
+    view.fiscalQuality = view.fiscalNature;
+    view.fiscalMeta = f;
+    view.fiscalNote = f ? f.note : '';
+    view.oneTime = !!(f && f.oneTime);
+    view.hasAI = view.visitorNature === 'AI估算' || view.fiscalNature === 'AI估算';
+    view.hasOriginal = view.visitorNature === '原有推算' || view.fiscalNature === '原有推算';
+    return view;
+  }
+  function yearMuseums(year, list) {
+    return (list || M).map(function (m) { return yearMuseum(m, year); });
+  }
   function getScope() {
-    return baseMuseums().filter(function (m) { return !state.museums.length || state.museums.indexOf(m.id) >= 0; });
+    var list = baseMuseums().filter(function (m) { return !state.museums.length || state.museums.indexOf(m.id) >= 0; });
+    var views = list.map(function (m) { return yearMuseum(m, state.year); });
+    if (state.nature === 'all') return views;
+    // M3 是财政年度变化页，数据性质按财政口径判断；其余页按客流+财政综合判断。
+    var fiscalOnly = state.page === 'm3';
+    return views.filter(function (m) {
+      var isAI = fiscalOnly ? m.fiscalNature === 'AI估算' : m.hasAI;
+      return state.nature === 'ai' ? isAI : !isAI;
+    });
+  }
+  function fiscalMuseums(list) {
+    return (list || getScope()).filter(function (m) {
+      return m.fiscalWan != null && isFinite(m.fiscalWan) && m.fiscalWan > 0 && m.visitors > 0;
+    });
+  }
+  function fiscalOfYear(m, year) {
+    var h = (m.fiscalHistory || []).filter(function (x) { return x.year === year; })[0];
+    return h ? h.valueWan : null;
+  }
+  function fiscalQualityOfYear(m, year) {
+    var h = (m.fiscalHistory || []).filter(function (x) { return x.year === year; })[0];
+    return h ? (h.dataNature || h.quality || '未取得') : '未取得';
+  }
+  function visitorQualityOfYear(m, year) {
+    var h = (m.history || []).filter(function (x) { return x.year === year; })[0];
+    return h ? (h.dataNature || h.quality || '未取得') : '未取得';
+  }
+  function natureTag(nature) {
+    var n = nature;
+    if (n === '决算') n = '实测';
+    else if (n === '推算' || n === '年报') n = '原有推算';
+    var cls = n === '实测' ? 'gain' : (n === '原有推算' ? 'need' : (n === 'AI估算' ? 'ai' : 'flat'));
+    var title = n === 'AI估算' ? 'AI 估算，非官方数；不得用于精确同比、考核或决算引用' : (n === '原有推算' ? '原有推算，非本次估算' : n);
+    return '<span class="tag ' + cls + '" title="' + esc(title) + '">' + esc(n) + '</span>';
+  }
+  function fiscalTag(quality) {
+    return natureTag(quality);
+  }
+  function natureCombinedTag(m) {
+    var isAI = m.visitorNature === 'AI估算' || m.fiscalNature === 'AI估算';
+    var isOrig = m.visitorNature === '原有推算' || m.fiscalNature === '原有推算';
+    var label = isAI ? '含AI' : (isOrig ? '原有推算' : '实测');
+    var cls = isAI ? 'ai' : (isOrig ? 'need' : 'gain');
+    var title = '客流：' + m.visitorNature + '；财政：' + m.fiscalNature + (m.oneTime ? '；2025 年财政含一次性资金' : '');
+    return '<span class="tag ' + cls + '" title="' + esc(title) + '">' + label + '</span>';
+  }
+  function oneTimeTag(m) {
+    if (!m.oneTime) return '';
+    return '<span class="tag one-time" title="含一次性资金，不能代表正常年度财力，不宜与正常年份直接比较">含一次性</span>';
   }
   function defaultDetailId() {
     var s = getScope();
@@ -190,8 +278,12 @@
     state.museums = ids;
     var region = p.get('region') || 'all';
     state.region = ['all', 'west', 'central', 'east'].indexOf(region) >= 0 ? region : 'all';
-    var tier = p.get('tier') || 'all';
-    state.tier = ['all', 'west80', 'central60', 'east50'].indexOf(tier) >= 0 ? tier : 'all';
+    var category = p.get('category') || 'all';
+    state.category = ['all', 'provincial', 'key', 'comparable6'].indexOf(category) >= 0 ? category : 'all';
+    var year = parseInt(p.get('year'), 10);
+    state.year = (year >= 2019 && year <= 2025) ? year : (META.defaultYear || 2025);
+    var nature = p.get('nature') || 'all';
+    state.nature = ['all', 'nonAI', 'ai'].indexOf(nature) >= 0 ? nature : 'all';
     pruneMuseums();
     var w = parseFloat(p.get('w'));
     state.w = isFinite(w) ? Math.min(1, Math.max(0, Math.round(w * 100) / 100)) : 1;
@@ -208,7 +300,9 @@
     var p = new URLSearchParams();
     if (state.museums.length) p.set('museums', state.museums.join(','));
     if (state.region !== 'all') p.set('region', state.region);
-    if (state.tier !== 'all') p.set('tier', state.tier);
+    if (state.category !== 'all') p.set('category', state.category);
+    if (state.year !== (META.defaultYear || 2025)) p.set('year', String(state.year));
+    if (state.nature !== 'all') p.set('nature', state.nature);
     if (state.page === 'm4' && Math.abs(state.w - 1) > 1e-9) p.set('w', state.w.toFixed(2));
     if (state.page === 'overview' && state.drill) p.set('drill', state.drill);
     if (state.page === 'detail' && state.m) p.set('m', state.m);
@@ -235,21 +329,23 @@
   }
 
   // ---------- 范围派生计算 ----------
+  // 当前年份的馆年视图进入单位拨款、份额与模拟口径。
   function computeScope(list, w) {
+    list = fiscalMuseums(list);
     var n = list.length;
     if (!n) return null;
     w = (w == null) ? 1 : Math.min(1, Math.max(0, w));
     var totalV = sum(list, function (m) { return m.visitors; });
-    var totalSub = sum(list, function (m) { return m.subsidyWan; });
+    var totalFiscal = sum(list, function (m) { return m.fiscalWan; });
     var baseShare = 100 / n;
-    var flatPp = baseShare * 0.02;
-    var sigPp = baseShare * 0.5;
+    var flatPp = META.flatThresholdPp;
+    var sigPp = META.significantThresholdPp;
     var rows = list.map(function (m) {
       var vShare = m.visitors / totalV * 100;
-      var sShare = m.subsidyWan / totalSub * 100;
+      var sShare = m.fiscalWan / totalFiscal * 100;
       var dev = vShare - sShare;
-      var newSub = m.subsidyWan * (1 - w) + totalSub * w * (m.visitors / totalV);
-      var delta = newSub - m.subsidyWan;
+      var newSub = m.fiscalWan * (1 - w) + totalFiscal * w * (m.visitors / totalV);
+      var delta = newSub - m.fiscalWan;
       var row = {};
       Object.keys(m).forEach(function (k) { row[k] = m[k]; });
       row.m = m;
@@ -258,7 +354,8 @@
       row.dev = dev;
       row.newSub = newSub;
       row.delta = delta;
-      row.deltaPct = m.subsidyWan ? delta / m.subsidyWan * 100 : 0;
+      row.deltaPct = m.fiscalWan ? delta / m.fiscalWan * 100 : 0;
+      row.unitFiscal = m.visitors ? m.fiscalWan / m.visitors : null;
       return row;
     });
     function assignRank(key, outKey) {
@@ -266,7 +363,7 @@
       ordered.forEach(function (r, i) { r[outKey] = i + 1; });
     }
     assignRank('visitors', 'rankV');
-    assignRank('unitSubsidy', 'rankU');
+    assignRank('unitFiscal', 'rankU');
     assignRank('dev', 'rankDev');
     assignRank('newSub', 'rankNew');
     assignRank('delta', 'rankDelta');
@@ -279,17 +376,15 @@
     var loss = rows.filter(function (r) { return r.delta < 0 && Math.abs(r.delta) >= flatWan; });
     var simFlat = rows.filter(function (r) { return Math.abs(r.delta) < flatWan; });
     var absDevSum = sum(rows, function (r) { return Math.abs(r.dev); });
-    var ordByUnit = sortedRows(rows, 'unitSubsidy', 'desc');
+    var ordByUnit = sortedRows(rows, 'unitFiscal', 'desc');
     return {
-      n: n, rows: rows, totalV: totalV, totalSub: totalSub, baseShare: baseShare,
-      flatPp: flatPp, sigPp: sigPp, flatWan: flatWan, meanUnit: totalSub / totalV,
+      n: n, rows: rows, totalV: totalV, totalFiscal: totalFiscal, baseShare: baseShare,
+      flatPp: flatPp, sigPp: sigPp, flatWan: flatWan, meanUnit: totalFiscal / totalV,
       absDevSum: absDevSum, needCount: need.length, richCount: rich.length,
       flatCount: flat.length, sigCount: sig.length,
       gainCount: gain.length, lossCount: loss.length, simFlatCount: simFlat.length,
       maxUnitRow: ordByUnit[0], minUnitRow: ordByUnit[ordByUnit.length - 1],
-      unitRange: ordByUnit[0].unitSubsidy / ordByUnit[ordByUnit.length - 1].unitSubsidy,
-      centralTotal: sum(rows, function (r) { return r.centralWan; }),
-      localTotal: sum(rows, function (r) { return r.localWan; })
+      unitRange: ordByUnit[0].unitFiscal / ordByUnit[ordByUnit.length - 1].unitFiscal
     };
   }
   function devKind(dev, S) {
@@ -321,7 +416,7 @@
   // ---------- 图表基础设施 ----------
   var TT = {
     backgroundColor: 'rgba(20,20,20,.96)', borderWidth: 0, padding: [10, 12],
-    textStyle: { color: '#f5f5f5', fontSize: 12.5 }, confine: true, enterable: true,
+    textStyle: { color: '#f5f5f5', fontSize: 12.5 }, confine: true, enterable: false,
     extraCssText: 'border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.28);max-width:340px;white-space:normal;'
   };
   function tt(extra) {
@@ -337,7 +432,28 @@
     return '<div style="font-weight:600;margin-bottom:4px;font-size:13px">' + esc(m.museum) + '<span style="color:#9a9a9a;font-weight:400"> · ' + esc(m.province) + '</span></div>';
   }
   function ttLink(id) {
-    return '<a href="#/detail?m=' + id + '" data-detail-link="' + id + '" style="display:inline-block;margin-top:7px;color:#d4d4d4;font-size:12px;text-decoration:none;border-bottom:1px dashed rgba(255,255,255,.35)">查看馆详情 →</a>';
+    // tooltip 设为非交互（enterable:false），避免遮挡图表点击/双击；馆详情请用双击图表或表格馆名。
+    return '';
+  }
+  function tooltipNote(label, value) {
+    return '<div style="margin-top:4px;color:#cbd5e1;font-size:11.5px;line-height:1.55"><b style="color:#f5f5f5">' + label + '：</b>' + value + '</div>';
+  }
+  function natureTooltipRows(meta) {
+    if (!meta) return '';
+    var s = tooltipRow('数据性质', natureTag(meta.dataNature || meta.quality || '未取得'));
+    if (meta.confidence) s += tooltipRow('置信度', esc(meta.confidence));
+    if (meta.interval) s += tooltipRow('参考区间', esc(meta.interval));
+    if (meta.oneTime) s += tooltipRow('一次性资金', '是');
+    if (meta.method) s += tooltipNote('估算方法', esc(meta.method));
+    return s;
+  }
+  function natureLine(m) {
+    if (!m) return '';
+    var s = tooltipRow('客流数据', natureTag(m.visitorNature)) + tooltipRow('财政数据', natureTag(m.fiscalNature));
+    if (m.oneTime) s += tooltipRow('一次性资金', '是');
+    if (m.visitorNature === 'AI估算' && m.visitorMeta && m.visitorMeta.method) s += tooltipNote('客流估算方法', esc(m.visitorMeta.method));
+    if (m.fiscalNature === 'AI估算' && m.fiscalMeta && m.fiscalMeta.method) s += tooltipNote('财政估算方法', esc(m.fiscalMeta.method));
+    return s;
   }
   function valAxis(opts) {
     return Object.assign({
@@ -473,7 +589,7 @@
   function sortDirFor(key, tableId) {
     var cur = ui.sorts[tableId];
     if (cur && cur.key === key) return cur.dir === 'asc' ? 'desc' : 'asc';
-    var strKeys = ['museum', 'region', 'name', 'province', 'tier', 'verdict', 'year', 'label', 'segment', 'sourceId', 'kind', 'source', 'origin'];
+    var strKeys = ['museum', 'region', 'name', 'province', 'categoryLabel', 'verdict', 'year', 'label', 'segment', 'sourceId', 'kind', 'source', 'origin', 'fiscalQuality', 'quality2024', 'visitorNature', 'fiscalNature', 'dataNature', 'curNature', 'prevNature', 'nature'];
     return strKeys.indexOf(key) >= 0 ? 'asc' : 'desc';
   }
   function renderTable(tableId, columns, rows, opts) {
@@ -567,15 +683,15 @@
 
   // ---------- 折线样式自定义 ----------
   function lineStylePreviewOption() {
-    var years = ['2019', '2020', '2021', '2022', '2023', '2024'];
+    var years = ['2019', '2020', '2021', '2022', '2023', '2024', '2025'];
     var lines;
     if (lineStyle.colorMode === 'custom') {
-      lines = [{ name: '自定义折线', color: lineStyle.color, data: [128, 136, 142, 150, 148, 162] }];
+      lines = [{ name: '自定义折线', color: lineStyle.color, data: [128, 136, 142, 150, 148, 162, 175] }];
     } else {
       lines = [
-        { name: '西部', color: REGION_META.west.color, data: [132, 124, 128, 121, 126, 134] },
-        { name: '中部', color: REGION_META.central.color, data: [96, 88, 83, 80, 84, 91] },
-        { name: '东部', color: REGION_META.east.color, data: [86, 80, 83, 87, 85, 93] }
+        { name: '西部', color: REGION_META.west.color, data: [132, 124, 128, 121, 126, 134, 142] },
+        { name: '中部', color: REGION_META.central.color, data: [96, 88, 83, 80, 84, 91, 97] },
+        { name: '东部', color: REGION_META.east.color, data: [86, 80, 83, 87, 85, 93, 100] }
       ];
     }
     return {
@@ -610,7 +726,7 @@
     }).join('');
     overlayRoot.innerHTML = '<div class="overlay" role="dialog" aria-modal="true" aria-label="折线图样式">' +
       '<div class="overlay-backdrop" data-action="close-overlay"></div>' +
-      '<aside class="drawer style-drawer"><div class="drawer-head"><div><h3>折线图样式</h3><p>自由选择颜色与线条样式；修改立即生效，作用于 9 馆小倍数与馆详情趋势。</p></div><button class="tool" type="button" data-action="close-overlay" aria-label="关闭样式面板">' + ICON.close + '</button></div>' +
+      '<aside class="drawer style-drawer"><div class="drawer-head"><div><h3>折线图样式</h3><p>自由选择颜色与线条样式；修改立即生效，作用于 11 馆小倍数与馆详情趋势。</p></div><button class="tool" type="button" data-action="close-overlay" aria-label="关闭样式面板">' + ICON.close + '</button></div>' +
       '<div class="drawer-body">' +
         '<div class="style-preview" id="stylePreview"></div>' +
         '<div class="style-preview-note">示意数据，仅用于预览颜色与线条样式</div>' +
@@ -677,10 +793,11 @@
   // ---------- 图表 option ----------
   function optRank(rows, S) {
     var data = rows.map(function (r) {
+      var isAI = r.m.fiscalNature === 'AI估算';
       return {
-        value: round(r.unitSubsidy, 4), mid: r.m.id, name: r.m.shortName,
-        itemStyle: { color: REGION_META[r.m.regionKey].color, borderRadius: [0, 5, 5, 0] },
-        label: { show: true, position: 'right', formatter: f2(r.unitSubsidy), color: '#3a3a3a', fontSize: 11.5, fontWeight: 600 }
+        value: round(r.unitFiscal, 4), mid: r.m.id, name: r.m.shortName,
+        itemStyle: { color: REGION_META[r.m.regionKey].color, borderRadius: [0, 5, 5, 0], borderColor: r.m.oneTime ? '#b91c1c' : (isAI ? '#c2410c' : 'transparent'), borderWidth: r.m.oneTime ? 2 : (isAI ? 1.5 : 0), borderType: isAI ? 'dashed' : 'solid' },
+        label: { show: true, position: 'right', formatter: f2(r.unitFiscal) + (r.m.oneTime ? '†' : '') + (isAI ? '△' : ''), color: '#3a3a3a', fontSize: 11.5, fontWeight: 600 }
       };
     });
     return {
@@ -689,13 +806,13 @@
         trigger: 'axis', axisPointer: { type: 'shadow' },
         formatter: function (ps) {
           var p = ps[0]; var r = rows.filter(function (x) { return x.m.id === p.data.mid; })[0];
-          return ttTitle(r.m) + tooltipRow('2024 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位补助', f2(r.unitSubsidy) + ' 元/人') + tooltipRow('单位补助排名', '第 ' + r.rankU + ' / ' + S.n + ' 名') + tooltipRow('补助金额', f0(r.subsidyWan) + ' 万元') + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow(state.year + ' 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位拨款', f2(r.unitFiscal) + ' 元/人') + tooltipRow('单位拨款排名', '第 ' + r.rankU + ' / ' + S.n + ' 名') + tooltipRow('财政拨款', f0(r.fiscalWan) + ' 万元') + natureLine(r.m);
         }
       }),
-      xAxis: valAxis({ name: '元/人', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, max: Math.ceil(S.maxUnitRow.unitSubsidy * 1.18) }),
+      xAxis: valAxis({ name: '元/人', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, max: Math.ceil(S.maxUnitRow.unitFiscal * 1.18) }),
       yAxis: catAxis(rows.map(function (r) { return r.m.shortName; }), { inverse: true, axisLabel: { color: '#3a3a3a', fontSize: 12 } }),
       series: [{
-        name: '单位补助', type: 'bar', barWidth: 18, data: data,
+        name: '单位拨款', type: 'bar', barWidth: 18, data: data,
         markLine: {
           symbol: 'none', silent: true,
           lineStyle: { type: 'dashed', color: REF_COLOR, width: 1.5 },
@@ -710,7 +827,7 @@
     var ordered = rows.slice().sort(function (a, b) { return a.visitors - b.visitors; });
     var data = ordered.map(function (r, i) {
       return {
-        value: [r.visitors, round(r.unitSubsidy, 4)], mid: r.m.id, name: r.m.shortName,
+        value: [r.visitors, round(r.unitFiscal, 4)], mid: r.m.id, name: r.m.shortName,
         symbolSize: 14,
         itemStyle: { color: REGION_META[r.m.regionKey].color, borderColor: '#fff', borderWidth: 1.5 },
         label: { show: true, position: i % 2 === 0 ? 'top' : 'bottom', formatter: r.m.shortName, color: '#4a4a4a', fontSize: 11.5, distance: 6 }
@@ -722,11 +839,11 @@
         trigger: 'item',
         formatter: function (p) {
           var r = rows.filter(function (x) { return x.m.id === p.data.mid; })[0];
-          return ttTitle(r.m) + tooltipRow('2024 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位补助', f2(r.unitSubsidy) + ' 元/人') + tooltipRow('观众量排名', '第 ' + r.rankV + ' / ' + S.n + ' 名') + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow(state.year + ' 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位拨款', f2(r.unitFiscal) + ' 元/人') + tooltipRow('观众量排名', '第 ' + r.rankV + ' / ' + S.n + ' 名') + natureLine(r.m);
         }
       }),
-      xAxis: valAxis({ name: '2024 观众量（万人次）', nameLocation: 'middle', nameGap: 28, nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(Math.max.apply(null, rows.map(function (r) { return r.visitors; })) * 1.1 / 50) * 50 }),
-      yAxis: valAxis({ name: '单位补助（元/人）', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(S.maxUnitRow.unitSubsidy * 1.16) }),
+      xAxis: valAxis({ name: state.year + ' 观众量（万人次）', nameLocation: 'middle', nameGap: 28, nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(Math.max.apply(null, rows.map(function (r) { return r.visitors; })) * 1.1 / 50) * 50 }),
+      yAxis: valAxis({ name: '单位拨款（元/人）', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(S.maxUnitRow.unitFiscal * 1.16) }),
       series: [{
         type: 'scatter', data: data, symbol: 'circle', emphasis: { scale: 1.3 }, labelLayout: { hideOverlap: true },
         markLine: {
@@ -760,13 +877,13 @@
     });
     return {
       grid: { left: 8, right: 22, top: 48, bottom: 34, containLabel: true },
-      legend: { top: 6, left: 0, itemWidth: 12, itemHeight: 10, itemGap: 16, textStyle: { color: '#525252', fontSize: 11.5 }, data: ['观众量排名', '单位补助排名'] },
+      legend: { top: 6, left: 0, itemWidth: 12, itemHeight: 10, itemGap: 16, textStyle: { color: '#525252', fontSize: 11.5 }, data: ['观众量排名', '单位拨款排名'] },
       tooltip: tt({
         trigger: 'item', confine: true,
         formatter: function (p) {
           var r = rows.filter(function (x) { return x.m.id === p.data.mid; })[0];
           if (!r) return '';
-          return ttTitle(r.m) + tooltipRow('观众量排名', '第 ' + r.rankV + ' / ' + S.n + ' 名') + tooltipRow('单位补助排名', '第 ' + r.rankU + ' / ' + S.n + ' 名') + tooltipRow('名次差（单位补助 − 观众量）', signedMg(r.rankU - r.rankV, 0)) + tooltipRow('2024 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位补助', f2(r.unitSubsidy) + ' 元/人') + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow('观众量排名', '第 ' + r.rankV + ' / ' + S.n + ' 名') + tooltipRow('单位拨款排名', '第 ' + r.rankU + ' / ' + S.n + ' 名') + tooltipRow('名次差（单位拨款 − 观众量）', signedMg(r.rankU - r.rankV, 0)) + tooltipRow(state.year + ' 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位拨款', f2(r.unitFiscal) + ' 元/人') + natureLine(r.m);
         }
       }),
       xAxis: valAxis({
@@ -789,7 +906,7 @@
           }
         },
         { type: 'scatter', name: '观众量排名', z: 4, symbol: 'circle', symbolSize: 13, itemStyle: { color: viewerColor }, data: viewerData },
-        { type: 'scatter', name: '单位补助排名', z: 5, symbol: 'diamond', symbolSize: 14, itemStyle: { color: subsidyColor }, data: subsidyData }
+        { type: 'scatter', name: '单位拨款排名', z: 5, symbol: 'diamond', symbolSize: 14, itemStyle: { color: subsidyColor }, data: subsidyData }
       ]
     };
   }
@@ -801,13 +918,13 @@
     var names = rows.map(function (r) { return r.m.shortName; });
     return {
       grid: { left: 8, right: 34, top: 44, bottom: 10, containLabel: true },
-      legend: { top: 6, right: 6, itemWidth: 10, itemHeight: 10, itemGap: 14, textStyle: { color: '#707070', fontSize: 11.5 }, data: ['补助份额（均等）', '观众量份额'] },
+      legend: { top: 6, right: 6, itemWidth: 10, itemHeight: 10, itemGap: 14, textStyle: { color: '#707070', fontSize: 11.5 }, data: ['财政拨款份额', '观众量份额'] },
       tooltip: tt({
         trigger: 'item',
         formatter: function (p) {
           var r = rows.filter(function (x) { return x.m.id === p.data.mid; })[0];
           if (!r) return '';
-          return ttTitle(r.m) + tooltipRow('补助份额', f1(r.sShare) + '%') + tooltipRow('观众量份额', f1(r.vShare) + '%') + tooltipRow('份额偏离', pp(r.dev)) + tooltipRow('判定', devLabel(r.dev, S)) + tooltipRow('2024 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位补助', f2(r.unitSubsidy) + ' 元/人') + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow('财政拨款份额', f1(r.sShare) + '%') + tooltipRow('观众量份额', f1(r.vShare) + '%') + tooltipRow('份额偏离', pp(r.dev)) + tooltipRow('判定', devLabel(r.dev, S)) + tooltipRow(state.year + ' 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位拨款', f2(r.unitFiscal) + ' 元/人') + natureLine(r.m);
         }
       }),
       xAxis: valAxis({ min: 0, max: xMax, axisLabel: { color: '#707070', fontSize: 11.5, formatter: '{value}%' }, splitLine: { lineStyle: { color: '#f4f4f4' } } }),
@@ -825,7 +942,7 @@
           }
         },
         {
-          type: 'scatter', name: '补助份额（均等）', z: 2, symbolSize: 14, itemStyle: { color: '#64748b' },
+          type: 'scatter', name: '财政拨款份额', z: 2, symbolSize: 14, itemStyle: { color: '#64748b' },
           data: rows.map(function (r, i) { return { value: [round(r.sShare, 3), i], mid: r.m.id, itemStyle: { color: '#64748b', borderColor: '#fff', borderWidth: 1.5 } }; })
         },
         {
@@ -862,12 +979,12 @@
         trigger: 'item',
         formatter: function (p) {
           var r = rows.filter(function (x) { return x.m.id === p.seriesId; })[0] || rows.filter(function (x) { return x.m.museum === p.seriesName; })[0];
-          var label = p.dataIndex === 1 ? '观众量份额' : '补助份额';
-          return ttTitle(r.m) + tooltipRow(label, f1(p.value) + '%') + tooltipRow('偏离', pp(r.dev)) + tooltipRow('观众量', f1(r.visitors) + ' 万') + ttLink(r.m.id);
+          var label = p.dataIndex === 1 ? '观众量份额' : '财政拨款份额';
+          return ttTitle(r.m) + tooltipRow(label, f1(p.value) + '%') + tooltipRow('偏离', pp(r.dev)) + tooltipRow('观众量', f1(r.visitors) + ' 万') + natureLine(r.m);
         }
       }),
       xAxis: valAxis({ min: 0, max: 100, axisLabel: { color: '#707070', fontSize: 11.5, formatter: '{value}%' } }),
-      yAxis: catAxis(['补助份额', '观众量份额'], { inverse: true, axisLabel: { color: '#3a3a3a', fontSize: 12 } }),
+      yAxis: catAxis(['财政拨款份额', '观众量份额'], { inverse: true, axisLabel: { color: '#3a3a3a', fontSize: 12 } }),
       series: series
     };
   }
@@ -881,7 +998,7 @@
         trigger: 'item',
         formatter: function (p) {
           var r = rows.filter(function (x) { return x.m.id === p.data.mid; })[0];
-          return ttTitle(r.m) + tooltipRow('观众量份额', f1(r.vShare) + '%') + tooltipRow('补助份额', f1(r.sShare) + '%') + tooltipRow('偏离', pp(r.dev)) + tooltipRow('判定', devLabel(r.dev, S)) + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow('观众量份额', f1(r.vShare) + '%') + tooltipRow('财政拨款份额', f1(r.sShare) + '%') + tooltipRow('偏离', pp(r.dev)) + tooltipRow('判定', devLabel(r.dev, S)) + natureLine(r.m);
         }
       }),
       xAxis: valAxis({ min: -bound, max: bound, axisLabel: { color: '#707070', fontSize: 11, formatter: '{value}pp' } }),
@@ -893,7 +1010,7 @@
           return {
             value: round(r.dev, 3), mid: r.m.id, name: r.m.shortName,
             itemStyle: { color: DEV_BAR_COLORS[k], borderRadius: r.dev >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] },
-            label: { show: true, position: r.dev >= 0 ? 'right' : 'left', formatter: pp(r.dev), color: DEV_COLORS[k], fontSize: 11, fontWeight: 600 }
+            label: { show: true, position: r.dev >= 0 ? 'right' : 'insideLeft', align: 'left', formatter: pp(r.dev), color: DEV_COLORS[k], fontSize: 11, fontWeight: 600 }
           };
         }),
         markLine: {
@@ -909,52 +1026,97 @@
     };
   }
 
-  function optM3Stack(rows) {
-    var ordered = sortedRows(rows, 'centralUnitCost', 'desc');
+  // M3：年度变化。rows 为 computeScope 的当前年份样本。
+  function fiscalChangeRows(rows, year) {
+    year = year || state.year;
+    var prev = year - 1;
+    return rows.map(function (r) {
+      var fPrev = fiscalOfYear(r.m, prev);
+      var fCur = r.m.fiscalWan;
+      return {
+        m: r.m, museum: r.museum, shortName: r.m.shortName, region: r.m.region, regionKey: r.m.regionKey,
+        prevYear: prev, year: year, fPrev: fPrev, fCur: fCur,
+        delta: (fCur != null && fPrev != null) ? fCur - fPrev : null,
+        deltaPct: (fCur != null && fPrev != null && fPrev) ? (fCur / fPrev - 1) * 100 : null,
+        prevNature: fiscalQualityOfYear(r.m, prev), curNature: r.m.fiscalNature,
+        oneTime: r.m.oneTime,
+        visitors: r.visitors, unitFiscal: r.unitFiscal, vShare: r.vShare, sShare: r.sShare
+      };
+    }).filter(function (r) { return r.delta != null; });
+  }
+  function optFiscalChange(rows) {
+    var ordered = rows.slice().sort(function (a, b) { return b.delta - a.delta; });
+    var maxPos = Math.max.apply(null, ordered.map(function (r) { return r.delta; }).concat([1]));
+    var maxNeg = Math.max.apply(null, ordered.map(function (r) { return -r.delta; }).concat([1]));
+    var xMax = Math.ceil(maxPos * 1.2 / 500) * 500;
+    var xMin = -Math.ceil(maxNeg * 1.35 / 500) * 500;
     return {
-      grid: { left: 8, right: 26, top: 36, bottom: 8, containLabel: true },
-      legend: { top: 4, left: 0, itemWidth: 10, itemHeight: 10, textStyle: { color: '#707070', fontSize: 11.5 }, data: ['中央资金', '地方资金'] },
+      grid: { left: 8, right: 76, top: 16, bottom: 8, containLabel: true },
       tooltip: tt({
         trigger: 'item',
         formatter: function (p) {
           var r = ordered.filter(function (x) { return x.m.id === p.data.mid; })[0];
           if (!r) return '';
-          return ttTitle(r.m) + tooltipRow('分担档次', esc(r.m.tierLabel)) + tooltipRow('中央资金', f0(r.m.centralWan) + ' 万元') + tooltipRow('地方资金', f0(r.m.localWan) + ' 万元') + tooltipRow('合计', f0(r.m.subsidyWan) + ' 万元') + tooltipRow('中央资金单位成本', f2(r.m.centralUnitCost) + ' 元/人') + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow(r.prevYear + ' 财政拨款', f0(r.fPrev) + ' 万元') + tooltipRow(r.year + ' 财政拨款', f0(r.fCur) + ' 万元') + tooltipRow('增减', signedMg(r.delta, 1) + ' 万元') + tooltipRow('增减率', signedPct(r.deltaPct, 1)) + tooltipRow('本年度性质', natureTag(r.curNature)) + tooltipRow('上年度性质', natureTag(r.prevNature)) + (r.oneTime ? tooltipRow('一次性资金', '是') : '') + natureTooltipRows(r.m.fiscalMeta);
         }
       }),
-      xAxis: valAxis({ min: 0, max: 520, axisLabel: { color: '#707070', fontSize: 11.5 } }),
-      yAxis: catAxis(ordered.map(function (r) { return r.m.shortName; }), { inverse: true }),
-      series: [
-        { name: '中央资金', type: 'bar', stack: 'fund', barWidth: 20, itemStyle: { color: '#2563eb' }, label: { show: true, position: 'inside', color: '#fff', fontSize: 10.5, formatter: function (p) { return f0(p.value); } }, data: ordered.map(function (r) { return { value: r.m.centralWan, mid: r.m.id }; }) },
-        { name: '地方资金', type: 'bar', stack: 'fund', barWidth: 20, itemStyle: { color: '#f59e0b' }, label: { show: true, position: 'inside', color: '#78350f', fontSize: 10.5, formatter: function (p) { return f0(p.value); } }, data: ordered.map(function (r) { return { value: r.m.localWan, mid: r.m.id }; }) }
-      ]
+      xAxis: valAxis({ min: xMin, max: xMax, axisLabel: { color: '#707070', fontSize: 11.5, formatter: '{value}' } }),
+      yAxis: catAxis(ordered.map(function (r) { return r.shortName; }), { inverse: true, axisLabel: { color: '#3a3a3a', fontSize: 12 } }),
+      series: [{
+        type: 'bar', barWidth: 16,
+        data: ordered.map(function (r) {
+          var k = r.delta >= 0 ? 'gain' : 'loss';
+          return {
+            value: round(r.delta, 2), mid: r.m.id, name: r.shortName,
+            itemStyle: { color: SIM_BAR_COLORS[k], borderRadius: r.delta >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] },
+            label: { show: true, position: r.delta >= 0 ? 'right' : 'insideLeft', align: 'left', formatter: signedMg(r.delta, 1) + (r.oneTime ? '†' : ''), color: SIM_COLORS[k], fontSize: 11, fontWeight: 600 }
+          };
+        }),
+        markLine: { symbol: 'none', silent: true, lineStyle: { color: '#64748b', width: 1, type: 'solid', opacity: 0.6 }, label: { show: false }, data: [{ xAxis: 0 }] }
+      }]
     };
   }
-
-  function optLollipop(rows) {
-    var ordered = sortedRows(rows, 'centralUnitCost', 'desc');
-    var maxV = Math.max.apply(null, ordered.map(function (r) { return r.m.centralUnitCost; }));
+  function fiscalTrendTotals(rows, years) {
+    years = years || [2022, 2023, 2024, 2025];
+    return years.map(function (year) {
+      var vals = rows.map(function (r) { return fiscalOfYear(r.m, year); });
+      var complete = vals.every(function (v) { return v != null; });
+      var total = sum(vals, function (v) { return v || 0; });
+      var aiCount = rows.filter(function (r) { return fiscalQualityOfYear(r.m, year) === 'AI估算'; }).length;
+      var oneTimeCount = rows.filter(function (r) {
+        var fh = (r.m.fiscalHistory || []).filter(function (x) { return x.year === year; })[0];
+        return !!(fh && fh.oneTime);
+      }).length;
+      return { year: year, total: total, complete: complete, aiCount: aiCount, oneTimeCount: oneTimeCount };
+    });
+  }
+  function optFiscalTrend(rows, years) {
+    var data = fiscalTrendTotals(rows, years);
+    var yoy = data.map(function (y, i) { return i === 0 ? null : (data[i - 1].total ? (y.total / data[i - 1].total - 1) * 100 : null); });
+    var lastIdx = data.length - 1;
     return {
-      grid: { left: 8, right: 46, top: 14, bottom: 8, containLabel: true },
+      grid: { left: 12, right: 22, top: 30, bottom: 12, containLabel: true },
       tooltip: tt({
-        trigger: 'item',
-        formatter: function (p) {
-          var r = ordered.filter(function (x) { return x.m.id === p.data.mid; })[0];
-          if (!r) return '';
-          return ttTitle(r.m) + tooltipRow('中央资金', f0(r.m.centralWan) + ' 万元') + tooltipRow('2024 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('中央资金单位成本', f2(r.m.centralUnitCost) + ' 元/人') + tooltipRow('单位补助', f2(r.unitSubsidy) + ' 元/人') + ttLink(r.m.id);
+        trigger: 'axis', axisPointer: { type: 'shadow' },
+        formatter: function (ps) {
+          var i = ps[0].dataIndex;
+          var y = data[i];
+          return '<div style="font-weight:600;margin-bottom:4px">' + y.year + ' 年 · ' + (y.complete ? '当前范围合计' : '有数据合计') + '</div>' + tooltipRow('财政拨款合计', f0(y.total) + ' 万元') + tooltipRow('同比', yoy[i] == null ? '—' : signedPct(yoy[i], 1)) + (y.aiCount ? tooltipRow('其中 AI 估算', y.aiCount + ' 馆') : '') + (y.oneTimeCount ? tooltipRow('其中含一次性资金', y.oneTimeCount + ' 馆') : '');
         }
       }),
-      xAxis: valAxis({ min: 0, max: Math.ceil(maxV * 1.2 * 2) / 2, axisLabel: { color: '#707070', fontSize: 11.5 } }),
-      yAxis: catAxis(ordered.map(function (r) { return r.m.shortName; }), { inverse: true }),
-      series: [
-        { type: 'bar', barWidth: 4, silent: true, z: 1, itemStyle: { color: '#cbd5e1', borderRadius: 2 }, data: ordered.map(function (r) { return round(r.m.centralUnitCost, 2); }) },
-        {
-          type: 'scatter', z: 3, symbolSize: 13,
-          data: ordered.map(function (r) {
-            return { value: [round(r.m.centralUnitCost, 2), r.m.shortName], mid: r.m.id, itemStyle: { color: REGION_META[r.m.regionKey].color, borderColor: '#fff', borderWidth: 1.5 }, label: { show: true, position: 'right', formatter: f2(r.m.centralUnitCost), color: '#3a3a3a', fontSize: 11, fontWeight: 600, distance: 6 } };
-          })
-        }
-      ]
+      xAxis: catAxis(data.map(function (y) { return String(y.year); }), { axisLabel: { color: '#707070', fontSize: 11.5 } }),
+      yAxis: valAxis({ name: '万元', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(Math.max.apply(null, data.map(function (y) { return y.total; })) * 1.16 / 5000) * 5000 }),
+      series: [{
+        type: 'bar', barWidth: 42,
+        data: data.map(function (y, i) {
+          return {
+            value: round(y.total, 2),
+            itemStyle: { color: i === lastIdx ? REGION_META.west.color : (y.aiCount || y.oneTimeCount ? '#f59e0b' : '#94a3b8'), borderRadius: [4, 4, 0, 0] },
+            label: { show: true, position: 'top', formatter: f0(y.total), color: '#3a3a3a', fontSize: 11, fontWeight: 600 },
+            yoy: yoy[i]
+          };
+        })
+      }]
     };
   }
 
@@ -970,7 +1132,7 @@
         trigger: 'item',
         formatter: function (p) {
           var r = ordered.filter(function (x) { return x.m.id === p.data.mid; })[0];
-          return ttTitle(r.m) + tooltipRow('观众量份额', f1(r.vShare) + '%') + tooltipRow('原补助', f0(r.subsidyWan) + ' 万元') + tooltipRow('模拟补助', f1(r.newSub) + ' 万元') + tooltipRow('增减', signedMg(r.delta, 1) + ' 万元') + tooltipRow('增减率', signedPct(r.deltaPct, 1)) + tooltipRow('判定', simLabel(r.delta)) + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow('观众量份额', f1(r.vShare) + '%') + tooltipRow('原拨款', f0(r.fiscalWan) + ' 万元') + tooltipRow('模拟拨款', f1(r.newSub) + ' 万元') + tooltipRow('增减', signedMg(r.delta, 1) + ' 万元') + tooltipRow('增减率', signedPct(r.deltaPct, 1)) + tooltipRow('判定', simLabel(r.delta)) + natureLine(r.m);
         }
       }),
       xAxis: valAxis({ min: xMin, max: xMax, axisLabel: { color: '#707070', fontSize: 11.5, formatter: '{value}' } }),
@@ -982,7 +1144,7 @@
           return {
             value: round(r.delta, 2), mid: r.m.id, name: r.m.shortName,
             itemStyle: { color: SIM_BAR_COLORS[k], borderRadius: r.delta >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] },
-            label: { show: true, position: r.delta >= 0 ? 'right' : 'left', formatter: signedMg(r.delta, 1), color: SIM_COLORS[k], fontSize: 11, fontWeight: 600 }
+            label: { show: true, position: r.delta >= 0 ? 'right' : 'insideLeft', align: 'left', formatter: signedMg(r.delta, 1), color: SIM_COLORS[k], fontSize: 11, fontWeight: 600 }
           };
         }),
         markLine: { symbol: 'none', silent: true, lineStyle: { color: '#64748b', width: 1, type: 'solid', opacity: 0.6 }, label: { show: false }, data: [{ xAxis: 0 }] }
@@ -998,10 +1160,10 @@
         trigger: 'axis', axisPointer: { type: 'shadow' },
         formatter: function (ps) {
           var p = ps[0]; var r = ordered.filter(function (x) { return x.m.id === p.data.mid; })[0];
-          return ttTitle(r.m) + tooltipRow('模拟补助', f1(r.newSub) + ' 万元') + tooltipRow('原补助', f0(r.subsidyWan) + ' 万元') + tooltipRow('增减', signedMg(r.delta, 1) + ' 万元') + tooltipRow('模拟后排名', '第 ' + r.rankNew + ' / ' + S.n + ' 名') + ttLink(r.m.id);
+          return ttTitle(r.m) + tooltipRow('模拟拨款', f1(r.newSub) + ' 万元') + tooltipRow('原拨款', f0(r.fiscalWan) + ' 万元') + tooltipRow('增减', signedMg(r.delta, 1) + ' 万元') + tooltipRow('模拟后排名', '第 ' + r.rankNew + ' / ' + S.n + ' 名') + natureLine(r.m);
         }
       }),
-      xAxis: valAxis({ name: '模拟补助（万元）', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(Math.max.apply(null, ordered.map(function (r) { return r.newSub; })) * 1.16 / 100) * 100 }),
+      xAxis: valAxis({ name: '模拟拨款（万元）', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(Math.max.apply(null, ordered.map(function (r) { return r.newSub; })) * 1.16 / 100) * 100 }),
       yAxis: catAxis(ordered.map(function (r) { return r.m.shortName; }), { inverse: true }),
       series: [{
         type: 'bar', barWidth: 18,
@@ -1015,7 +1177,7 @@
         markLine: {
           symbol: 'none', silent: true, lineStyle: { type: 'dashed', color: REF_COLOR, width: 1.5 },
           label: { show: false },
-          data: [{ xAxis: 500 }]
+          data: [{ xAxis: round(S.totalFiscal / S.n, 2) }]
         }
       }]
     };
@@ -1034,7 +1196,7 @@
         trigger: 'axis',
         formatter: function (ps) {
           var p = ps[0]; var h = m.history[p.dataIndex];
-          return ttTitle(m) + tooltipRow('年份', h.year) + tooltipRow('观众量', f1(h.visitors) + ' 万人次') + tooltipRow('口径', h.segment === '基准年' ? '2024 基准年（海报）' : '历史参考（仅趋势）') + tooltipRow('来源', h.sourceId) + (h.year === 2024 ? '<div style="margin-top:6px;color:#d0d0d0;font-size:11.5px;line-height:1.6">2024 仅参与错配计算；2019—2023 不参与。</div>' : '');
+          return ttTitle(m) + tooltipRow('年份', h.year) + tooltipRow('观众量', f1(h.visitors) + ' 万人次') + natureTooltipRows(h) + tooltipRow('来源', h.sourceId);
         }
       }),
       xAxis: catAxis(m.history.map(function (h) { return String(h.year); }), { boundaryGap: false, axisLabel: { color: '#707070', fontSize: 11.5 } }),
@@ -1042,74 +1204,78 @@
       series: [{
         type: 'line', smooth: smooth, symbol: symbol,
         data: m.history.map(function (h, i) {
-          return { value: h.visitors, symbolSize: i === 5 ? 11 : 6, itemStyle: { color: i === 5 ? color : '#fff', borderColor: color, borderWidth: i === 5 ? 2 : 1.5 }, label: { show: i === 5, position: 'top', formatter: f1(h.visitors), color: labelColor, fontSize: 11.5, fontWeight: 600 } };
+          var selected = h.year === state.year;
+          return { value: h.visitors, symbolSize: selected ? 11 : 6, itemStyle: { color: selected ? color : '#fff', borderColor: color, borderWidth: selected ? 2 : 1.5 }, label: { show: selected, position: 'top', formatter: f1(h.visitors), color: labelColor, fontSize: 11.5, fontWeight: 600 } };
         }),
         lineStyle: { color: color, width: lineStyle.width, type: lineStyle.type },
-        areaStyle: { color: color, opacity: 0.08 },
-        markArea: {
-          silent: true, itemStyle: { color: 'rgba(100, 116, 139, .09)' },
-          label: { show: true, position: 'insideTop', formatter: '历史参考 · 仅趋势', color: '#64748b', fontSize: 10.5, distance: 6 },
-          data: [[{ xAxis: '2019' }, { xAxis: '2023' }]]
-        }
+        areaStyle: { color: color, opacity: 0.08 }
       }]
     };
   }
 
-  function optSplit(m) {
+  function optFiscalHistory(m) {
+    var hist = m.fiscalHistory || [];
+    var vals = hist.map(function (h) { return h.valueWan; }).filter(function (v) { return v != null; });
+    var maxV = Math.max.apply(null, vals.concat([1]));
+    var qualityColor = { '实测': '#2563eb', '原有推算': '#f59e0b', 'AI估算': '#c2410c', '决算': '#2563eb', '推算': '#f59e0b', '年报': '#7c3aed' };
     return {
+      grid: { left: 12, right: 26, top: 30, bottom: 8, containLabel: true },
       tooltip: tt({
-        trigger: 'item',
-        formatter: function (p) {
-          return tooltipRow(p.name, f0(p.value) + ' 万元（' + f1(p.percent) + '%）') + '<div style="margin-top:6px;color:#d0d0d0;font-size:11.5px;line-height:1.6">每馆到馆额恒为 500 万元；分档只改变中央/地方出资结构。</div>';
+        trigger: 'axis', axisPointer: { type: 'shadow' },
+        formatter: function (ps) {
+          var p = ps[0];
+          var h = hist[p.dataIndex];
+          if (!h) return '';
+          return ttTitle(m) + tooltipRow('年份', h.year) + tooltipRow('财政拨款', h.valueWan == null ? '未取得' : f0(h.valueWan) + ' 万元') + natureTooltipRows(h);
         }
       }),
-      legend: { bottom: 0, itemWidth: 10, itemHeight: 10, textStyle: { color: '#707070', fontSize: 11.5 } },
-      title: { text: f0(m.subsidyWan), subtext: '万元 / 馆', left: 'center', top: '31%', textStyle: { fontSize: 26, color: '#1a1a1a', fontWeight: 700 }, subtextStyle: { fontSize: 11, color: '#707070' } },
+      xAxis: catAxis(hist.map(function (h) { return String(h.year); }), { axisLabel: { color: '#707070', fontSize: 11.5 } }),
+      yAxis: valAxis({ name: '万元', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0, max: Math.ceil(maxV * 1.18 / 2000) * 2000 }),
       series: [{
-        type: 'pie', radius: ['54%', '74%'], center: ['50%', '44%'], avoidLabelOverlap: true,
-        itemStyle: { borderColor: '#fff', borderWidth: 2 },
-        label: { show: true, formatter: '{b}\n{c} 万', color: '#4a4a4a', fontSize: 11, lineHeight: 16 },
-        labelLine: { length: 10, length2: 8 },
-        data: [
-          { name: '中央资金', value: m.centralWan, itemStyle: { color: '#2563eb' } },
-          { name: '地方资金', value: m.localWan, itemStyle: { color: '#f59e0b' } }
-        ]
+        type: 'bar', barWidth: 26,
+        data: hist.map(function (h) {
+          if (h.valueWan == null) return { value: null, mid: m.id, itemStyle: { color: '#e5e7eb' } };
+          var nature = h.dataNature || h.quality;
+          return {
+            value: h.valueWan, mid: m.id,
+            itemStyle: { color: qualityColor[nature] || '#64748b', borderRadius: [4, 4, 0, 0], borderColor: h.oneTime ? '#b91c1c' : 'transparent', borderWidth: h.oneTime ? 2 : 0 },
+            label: { show: true, position: 'top', formatter: f0(h.valueWan) + (h.oneTime ? '†' : ''), color: '#3a3a3a', fontSize: 10.5, fontWeight: 600 }
+          };
+        })
       }]
     };
   }
 
   function detailCompareRows(m) {
-    var all = M;
+    if (m.fiscalWan == null) return [];
+    var all = fiscalMuseums(yearMuseums(state.year));
     var totalV = sum(all, function (x) { return x.visitors; });
-    var totalSub = sum(all, function (x) { return x.subsidyWan; });
-    var centralTotal = sum(all, function (x) { return x.centralWan; });
-    var same = all.filter(function (x) { return x.tierKey === m.tierKey; });
+    var totalF = sum(all, function (x) { return x.fiscalWan; });
+    var same = all.filter(function (x) { return x.categoryKey === m.categoryKey; });
     var sameV = sum(same, function (x) { return x.visitors; });
-    var sameSub = sum(same, function (x) { return x.subsidyWan; });
-    var sameCentral = sum(same, function (x) { return x.centralWan; });
+    var sameF = sum(same, function (x) { return x.fiscalWan; });
     return [
-      { label: '本馆', unit: m.unitSubsidy, central: m.centralUnitCost },
-      { label: '九馆均值', unit: totalSub / totalV, central: centralTotal / totalV },
-      { label: '同档均值', unit: sameSub / sameV, central: sameCentral / sameV }
+      { label: '本馆', unit: m.unitFiscal, color: '#7c3aed' },
+      { label: '平台均值（' + META.n + ' 馆）', unit: totalF / totalV, color: '#64748b' },
+      { label: m.categoryLabel + '均值', unit: sameF / sameV, color: '#0891b2' }
     ];
   }
   function optCompare(m) {
     var rows = detailCompareRows(m);
-    var cats = rows.map(function (r) { return r.label; });
+    if (!rows.length) return null;
     return {
       grid: { left: 12, right: 20, top: 38, bottom: 8, containLabel: true },
-      legend: { top: 4, left: 0, itemWidth: 10, itemHeight: 10, textStyle: { color: '#707070', fontSize: 11.5 }, data: ['单位补助', '中央资金单位成本'] },
+      legend: { show: false },
       tooltip: tt({
         trigger: 'axis', axisPointer: { type: 'shadow' },
         formatter: function (ps) {
-          return '<b>' + esc(ps[0].name) + '</b>' + ps.map(function (p) { return tooltipRow(p.seriesName, f2(p.value) + ' 元/人'); }).join('');
+          return '<b>' + esc(ps[0].name) + '</b>' + tooltipRow('单位拨款', f2(ps[0].value) + ' 元/人');
         }
       }),
-      xAxis: catAxis(cats, { axisLabel: { color: '#4a4a4a', fontSize: 11.5 } }),
+      xAxis: catAxis(rows.map(function (r) { return r.label; }), { axisLabel: { color: '#4a4a4a', fontSize: 11.5 } }),
       yAxis: valAxis({ name: '元/人', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, min: 0 }),
       series: [
-        { name: '单位补助', type: 'bar', barWidth: 20, itemStyle: { color: '#7c3aed', borderRadius: [4, 4, 0, 0] }, label: { show: true, position: 'top', color: '#3a3a3a', fontSize: 11, formatter: function (p) { return f2(p.value); } }, data: rows.map(function (r) { return round(r.unit, 4); }) },
-        { name: '中央资金单位成本', type: 'bar', barWidth: 20, itemStyle: { color: '#0891b2', borderRadius: [4, 4, 0, 0] }, label: { show: true, position: 'top', color: '#3a3a3a', fontSize: 11, formatter: function (p) { return f2(p.value); } }, data: rows.map(function (r) { return round(r.central, 4); }) }
+        { name: '单位拨款', type: 'bar', barWidth: 34, label: { show: true, position: 'top', color: '#3a3a3a', fontSize: 11, formatter: function (p) { return f2(p.value); } }, data: rows.map(function (r) { return { value: round(r.unit, 4), itemStyle: { color: r.color, borderRadius: [4, 4, 0, 0] } }; }) }
       ]
     };
   }
@@ -1119,7 +1285,7 @@
     return '<div class="page-head"><div class="page-head-text">' + (eyebrow ? '<div class="eyebrow">' + eyebrow + '</div>' : '') + '<h2>' + title + '</h2>' + (desc ? '<p class="page-desc">' + desc + '</p>' : '') + '</div>' + (extra ? '<div class="head-actions">' + extra + '</div>' : '') + '</div>';
   }
   function scopePill(scopeCount) {
-    return '<span class="scope-pill">当前范围 <b>' + scopeCount + '</b> / 9 馆</span>';
+    return '<span class="scope-pill">' + state.year + ' · 当前范围 <b>' + scopeCount + '</b> / ' + META.n + ' 馆</span>';
   }
   function kpiCard(item) {
     return '<div class="kpi"><div class="kpi-label">' + item.label + '</div><div class="kpi-value">' + item.value + '</div><div class="kpi-sub">' + (item.sub || '') + '</div></div>';
@@ -1128,16 +1294,38 @@
     return '<div class="kpi-grid ' + (cls || '') + '">' + items.map(kpiCard).join('') + '</div>';
   }
   function emptyState(msg) {
-    return '<div class="empty-state"><div class="empty-icon">' + ICON.filter + '</div><p>' + (msg || '当前筛选没有匹配的博物馆。') + '</p><button class="btn primary" type="button" data-action="clear-filters">清除筛选，恢复 9 馆</button></div>';
+    return '<div class="empty-state"><div class="empty-icon">' + ICON.filter + '</div><p>' + (msg || '当前筛选没有匹配的博物馆，或所选年份/数据性质下没有可用馆年。') + '</p><button class="btn primary" type="button" data-action="clear-filters">清除筛选，恢复全部馆</button></div>';
   }
   function insightBar(html, tone) {
     return '<div class="insight ' + (tone || '') + '"><span class="insight-mark">' + ICON.insight + '</span><div>' + html + '</div></div>';
+  }
+  function scopeWarning(S) {
+    if (!S || !S.rows || !S.rows.length) return '';
+    var fiscalOnly = state.page === 'm3';
+    var aiFiscal = S.rows.filter(function (r) { return r.m.fiscalNature === 'AI估算'; }).length;
+    var aiVisitor = S.rows.filter(function (r) { return r.m.visitorNature === 'AI估算'; }).length;
+    var ai = fiscalOnly ? aiFiscal : S.rows.filter(function (r) { return r.m.hasAI; }).length;
+    var ot = S.rows.filter(function (r) { return r.m.oneTime; }).length;
+    if (!ai && !ot) return '';
+    var parts = [];
+    if (ai) parts.push(fiscalOnly ? '财政 AI 估算 ' + aiFiscal + ' 馆' : 'AI 估算 ' + ai + ' 馆年（财政 ' + aiFiscal + '、客流 ' + aiVisitor + '）');
+    if (ot) parts.push('一次性资金 ' + ot + ' 馆');
+    var notes = [];
+    if (ai) notes.push('AI 估算不得用于精确同比、考核或决算引用');
+    if (ot) notes.push('2025 年一次性资金不宜与正常年份直接比较');
+    var html = '<b>当前范围含 ' + parts.join('、') + '。</b>' + notes.join('；') + '。';
+    var btns = '';
+    if (ai) btns += '<button class="btn ghost small" type="button" data-action="nature" data-value="nonAI">仅看实测+原有推算</button>';
+    if (ot) btns += '<button class="btn ghost small" type="button" data-action="exclude-onetime">剔除一次性资金</button>';
+    if (state.category !== 'comparable6') btns += '<button class="btn ghost small" type="button" data-action="category" data-value="comparable6">切换到 6 家可比馆</button>';
+    if (btns) html += '<div class="insight-actions">' + btns + '</div>';
+    return insightBar(html, 'warn');
   }
   function historyRowsAll() {
     var rows = [];
     M.forEach(function (m) {
       m.history.forEach(function (h) {
-        rows.push({ '博物馆': m.museum, '年份': h.year, '观众量(万)': h.visitors, '段': h.segment, '来源': h.sourceId });
+        rows.push({ '博物馆': m.museum, '年份': h.year, '观众量(万)': h.visitors, '数据性质': h.dataNature, '来源': h.sourceId });
       });
     });
     return rows;
@@ -1145,9 +1333,10 @@
 
   // ---------- 总览 ----------
   function regionRows(scope) {
+    scope = fiscalMuseums(scope);
     if (state.drill) {
       return scope.filter(function (m) { return m.regionKey === state.drill; }).map(function (m) {
-        return { '区域': REGION_META[m.regionKey].label + ' · ' + m.museum, '2024观众量(万)': m.visitors, '单位补助(元/人)': round(m.unitSubsidy, 4), '分担档次': m.tierLabel };
+        return { '区域': REGION_META[m.regionKey].label + ' · ' + m.museum, '观众量(万)': m.visitors, '单位拨款(元/人)': round(m.fiscalWan / m.visitors, 4), '馆类': m.categoryLabel, '数据性质': m.visitorNature + ' / ' + m.fiscalNature };
       });
     }
     var keys = ['west', 'central', 'east'];
@@ -1155,11 +1344,12 @@
       var list = scope.filter(function (m) { return m.regionKey === key; });
       if (!list.length) return null;
       var v = sum(list, function (m) { return m.visitors; });
-      var sub = sum(list, function (m) { return m.subsidyWan; });
-      return { '区域': REGION_META[key].label, '馆数': list.length, '观众量合计(万)': round(v, 2), '补助合计(万)': sub, '单位补助(元/人)': round(sub / v, 4) };
+      var sub = sum(list, function (m) { return m.fiscalWan; });
+      return { '区域': REGION_META[key].label, '馆数': list.length, '观众量合计(万)': round(v, 2), '财政拨款合计(万)': sub, '单位拨款(元/人)': round(sub / v, 4) };
     }).filter(Boolean);
   }
   function drawRegionChart(el, scope) {
+    scope = fiscalMuseums(scope);
     if (state.drill) {
       var list = scope.filter(function (m) { return m.regionKey === state.drill; }).sort(function (a, b) { return b.visitors - a.visitors; });
       el.innerHTML = '<div class="drill-bar"><button type="button" class="btn ghost small" data-action="drill-up">' + ICON.back + ' 全部区域</button><span class="drill-crumb">区域：<b>' + REGION_META[state.drill].label + '</b> › 馆（' + list.length + '）</span><span class="drill-hint">单击馆筛选 · 双击进馆详情</span></div><div id="regionChart"></div>';
@@ -1171,7 +1361,7 @@
         return {
           value: m.visitors, mid: m.id, name: m.shortName,
           itemStyle: { color: REGION_META[m.regionKey].color, borderRadius: [0, 5, 5, 0] },
-          label: { show: true, position: 'right', formatter: f1(m.visitors) + ' 万 · ' + f2(m.unitSubsidy) + ' 元/人', color: '#3a3a3a', fontSize: 11.5, fontWeight: 600 }
+          label: { show: true, position: 'right', formatter: f1(m.visitors) + ' 万 · ' + f2(m.fiscalWan / m.visitors) + ' 元/人', color: '#3a3a3a', fontSize: 11.5, fontWeight: 600 }
         };
       });
       var host = document.getElementById('regionChart');
@@ -1183,7 +1373,8 @@
           trigger: 'axis', axisPointer: { type: 'shadow' },
           formatter: function (ps) {
             var p = ps[0]; var r = list.filter(function (x) { return x.id === p.data.mid; })[0];
-            return ttTitle(r) + tooltipRow('2024 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位补助', f2(r.unitSubsidy) + ' 元/人') + tooltipRow('观众量份额', f1(r.visitorShare) + '%') + tooltipRow('分担档次', esc(r.tierLabel)) + ttLink(r.id);
+            var totalV = sum(list, function (x) { return x.visitors; });
+            return ttTitle(r) + tooltipRow(state.year + ' 观众量', f1(r.visitors) + ' 万人次') + tooltipRow('单位拨款', f2(r.fiscalWan / r.visitors) + ' 元/人') + tooltipRow('区域观众量份额', f1(r.visitors / totalV * 100) + '%') + tooltipRow('馆类', esc(r.categoryLabel)) + natureLine(r);
           }
         }),
         xAxis: valAxis({ name: '万人次', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, max: Math.ceil(Math.max.apply(null, list.map(function (m) { return m.visitors; })) * 1.15 / 50) * 50 }),
@@ -1197,8 +1388,8 @@
       var list = scope.filter(function (m) { return m.regionKey === key; });
       if (!list.length) return null;
       var v = sum(list, function (m) { return m.visitors; });
-      var sub = sum(list, function (m) { return m.subsidyWan; });
-      return { key: key, label: REGION_META[key].label, count: list.length, visitors: v, subsidy: sub, unit: sub / v };
+      var sub = sum(list, function (m) { return m.fiscalWan; });
+      return { key: key, label: REGION_META[key].label, count: list.length, visitors: v, subsidy: sub, unit: sub / v, aiCount: list.filter(function (m) { return m.hasAI; }).length, oneTimeCount: list.filter(function (m) { return m.oneTime; }).length };
     }).filter(Boolean);
     el.innerHTML = '<div class="drill-bar"><span class="drill-crumb">区域合计（' + agg.length + ' 个区域）</span><span class="drill-hint">单击区域下钻到馆 · 面包屑返回</span></div><div id="regionChart"></div>';
     if (!agg.length) {
@@ -1214,7 +1405,7 @@
         trigger: 'axis', axisPointer: { type: 'shadow' },
         formatter: function (ps) {
           var p = ps[0]; var a = agg.filter(function (x) { return x.key === p.data.drillKey; })[0];
-          return '<div style="font-weight:600;margin-bottom:4px">' + a.label + '梯队</div>' + tooltipRow('馆数', a.count + ' 馆') + tooltipRow('观众量合计', f1(a.visitors) + ' 万人次') + tooltipRow('补助合计', f0(a.subsidy) + ' 万元') + tooltipRow('单位补助', f2(a.unit) + ' 元/人') + '<div style="margin-top:6px;color:#d0d0d0;font-size:12px">单击下钻到馆 →</div>';
+          return '<div style="font-weight:600;margin-bottom:4px">' + a.label + '梯队</div>' + tooltipRow('馆数', a.count + ' 馆') + tooltipRow('观众量合计', f1(a.visitors) + ' 万人次') + tooltipRow('财政拨款合计', f0(a.subsidy) + ' 万元') + tooltipRow('单位拨款', f2(a.unit) + ' 元/人') + (a.aiCount ? tooltipRow('含 AI 估算', a.aiCount + ' 馆') : '') + (a.oneTimeCount ? tooltipRow('含一次性资金', a.oneTimeCount + ' 馆') : '') + '<div style="margin-top:6px;color:#d0d0d0;font-size:12px">单击下钻到馆 →</div>';
         }
       }),
       xAxis: valAxis({ name: '万人次', nameTextStyle: { color: '#9a9a9a', fontSize: 11 }, max: Math.ceil(Math.max.apply(null, agg.map(function (a) { return a.visitors; })) * 1.17 / 50) * 50 }),
@@ -1253,7 +1444,7 @@
         trigger: 'axis',
         formatter: function (ps) {
           var p = ps[0]; var h = hist[p.dataIndex];
-          return ttTitle(m) + tooltipRow('年份', h.year) + tooltipRow('观众量', f1(h.visitors) + ' 万人次') + tooltipRow('口径', h.segment === '基准年' ? '2024 基准年' : '历史参考（仅趋势）') + tooltipRow('来源', h.sourceId) + ttLink(m.id);
+          return ttTitle(m) + tooltipRow('年份', h.year) + tooltipRow('观众量', f1(h.visitors) + ' 万人次') + natureTooltipRows(h) + tooltipRow('来源', h.sourceId) + ttLink(m.id);
         }
       }),
       xAxis: {
@@ -1262,17 +1453,18 @@
         axisLabel: { color: '#9a9a9a', fontSize: 9.5, interval: 0, formatter: function (v) { return v.slice(2); } }
       },
       yAxis: {
-        type: 'value', min: 0, max: 550, interval: 275,
+        type: 'value', min: 0, max: 1200, interval: 400,
         axisLabel: { color: '#9a9a9a', fontSize: 9.5 }, splitLine: { lineStyle: { color: '#f0f0f0' } }, axisLine: { show: false }, axisTick: { show: false }
       },
       series: [{
         name: m.shortName, type: 'line', smooth: smooth,
         data: hist.map(function (h, i) {
+          var selected = h.year === state.year;
           return {
             value: h.visitors, mid: m.id, symbol: symbol,
-            symbolSize: i === 5 ? 9 : 4,
-            itemStyle: { color: i === 5 ? lineColor : '#fff', borderColor: lineColor, borderWidth: i === 5 ? 0 : 1.6 },
-            label: { show: i === 5, position: 'top', formatter: f1(h.visitors), color: labelColor, fontSize: 10, fontWeight: 600, distance: 2 }
+            symbolSize: selected ? 9 : 4,
+            itemStyle: { color: selected ? lineColor : '#fff', borderColor: lineColor, borderWidth: selected ? 0 : 1.6 },
+            label: { show: selected, position: 'top', formatter: f1(h.visitors), color: labelColor, fontSize: 10, fontWeight: 600, distance: 2 }
           };
         }),
         lineStyle: { color: lineColor, width: lineWidth, type: lineType },
@@ -1313,13 +1505,15 @@
       (customLine
         ? '<span class="region-item"><i style="background:' + lineStyle.color + '"></i>自定义折线颜色</span>'
         : ['west', 'central', 'east'].map(function (k) { return '<span class="region-item"><i style="background:' + REGION_META[k].color + '"></i>' + REGION_META[k].label + '</span>'; }).join('')) +
-      '</div><span class="sm-top-note">九格纵轴同为 0—550 万人次 · 末端大点 = 2024</span></div>' +
+      '</div><span class="sm-top-note">11 格纵轴同为 0—1,200 万人次 · 大点 = ' + state.year + ' 年</span></div>' +
       '<div class="sm-grid">' + M.map(function (m) {
         var on = !!activeIds[m.id];
         var collapsed = !!ui.smCollapsedIds[m.id];
+        var mv = yearMuseum(m, state.year);
+        var mvAI = mv.visitorNature === 'AI估算';
         return '<div class="sm-cell ' + (on ? '' : 'muted') + (collapsed ? ' collapsed' : '') + '" data-mid="' + m.id + '">' +
           '<div class="sm-head"><span class="sm-name"><i style="background:' + dotColor(m.regionKey) + '"></i>' + esc(m.shortName) + '<small>' + esc(m.province) + '</small></span>' +
-          '<span class="sm-head-side"><span class="sm-val">' + f1(m.visitors) + '<small>万</small></span>' +
+          '<span class="sm-head-side"><span class="sm-val">' + f1(mv.visitors) + '<small>万</small>' + (mvAI ? '<span class="sm-ai" title="该年客流为 AI 估算">AI</span>' : '') + '</span>' +
           '<button class="sm-toggle" type="button" data-action="toggle-sm-item" data-id="' + m.id + '" aria-expanded="' + (!collapsed) + '" aria-controls="smc_' + m.id + '" title="' + (collapsed ? '展开' : '收起') + esc(m.shortName) + '图表">' + (collapsed ? '展开' : '收起') + ICON.chevron + '</button></span></div>' +
           '<div class="sm-chart" id="smc_' + m.id + '"></div></div>';
       }).join('') + '</div>';
@@ -1336,10 +1530,10 @@
 
   // ---------- 用户导入数据 ----------
   var IMPORT_SAMPLE_CSV = [
-    '博物馆名称,省份,年份,区域,观众量(万人次),补助金额(万元),单位补助(元/人),备注',
-    '青瓷馆（示例）,浙江,2024,东部,120.0,500,,示例数据，仅演示导入格式',
-    '山水馆（示例）,云南,2024,西部,90.5,,5.00,示例：由单位补助反算补助',
-    '古城馆（示例）,江苏,2024,东部,210.0,,,示例数据，非真实统计；补助按 500 万元估算'
+    '博物馆名称,省份,年份,区域,观众量(万人次),财政拨款(万元),单位拨款(元/人),备注',
+    '青瓷馆（示例）,浙江,2025,东部,120.0,2400,,示例数据，仅演示导入格式',
+    '山水馆（示例）,云南,2025,西部,90.5,,15.00,示例：由单位拨款反算财政拨款',
+    '古城馆（示例）,江苏,2025,东部,210.0,6300,,示例数据，非真实统计'
   ].join('\n');
   var IMPORT_MAX_ROWS = 60;
 
@@ -1395,8 +1589,8 @@
     var cols = {
       museum: findCol(function (h) { return ['博物馆名称', '博物馆', '馆名', 'museum', 'museumname', 'name', '机构名称'].indexOf(h) >= 0; }),
       visitors: findCol(function (h) { return (h.indexOf('观众') >= 0 || h.indexOf('参观') >= 0 || h.indexOf('visitor') >= 0) && h.indexOf('单位') < 0 && h.indexOf('排名') < 0 && h.indexOf('份额') < 0 && h.indexOf('占比') < 0; }),
-      subsidy: findCol(function (h) { return (h.indexOf('补助') >= 0 || h.indexOf('subsidy') >= 0) && h.indexOf('单位') < 0 && h.indexOf('unit') < 0 && h.indexOf('中央') < 0 && h.indexOf('地方') < 0 && h.indexOf('分担') < 0 && h.indexOf('比例') < 0 && h.indexOf('份额') < 0 && h.indexOf('率') < 0; }),
-      unit: findCol(function (h) { return h.indexOf('单位补助') >= 0 || h.indexOf('单位成本') >= 0 || h.indexOf('unit_subsidy') >= 0 || h.indexOf('unitsubsidy') >= 0 || h.indexOf('unitcost') >= 0; }),
+      subsidy: findCol(function (h) { return (h.indexOf('财政拨款') >= 0 || h.indexOf('财政') >= 0 || h.indexOf('一般公共预算') >= 0 || h.indexOf('拨款') >= 0 || h.indexOf('补助') >= 0 || h.indexOf('subsidy') >= 0) && h.indexOf('单位') < 0 && h.indexOf('unit') < 0 && h.indexOf('中央') < 0 && h.indexOf('地方') < 0 && h.indexOf('分担') < 0 && h.indexOf('比例') < 0 && h.indexOf('份额') < 0 && h.indexOf('率') < 0; }),
+      unit: findCol(function (h) { return h.indexOf('单位拨款') >= 0 || h.indexOf('单位财政') >= 0 || h.indexOf('单位补助') >= 0 || h.indexOf('单位成本') >= 0 || h.indexOf('unit_subsidy') >= 0 || h.indexOf('unitsubsidy') >= 0 || h.indexOf('unit_fiscal') >= 0 || h.indexOf('unitfiscal') >= 0 || h.indexOf('unitcost') >= 0; }),
       province: findCol(function (h) { return ['省份', '省', 'province', '所在省份', '所在地'].indexOf(h) >= 0; }),
       region: findCol(function (h) { return ['区域', '地区', 'region', 'regionkey', '片区'].indexOf(h) >= 0; }),
       year: findCol(function (h) { return h === '年份' || h === '年度' || h === 'year' || h === '年' || h.indexOf('年份') >= 0 || h.indexOf('年度') >= 0; }),
@@ -1415,7 +1609,7 @@
     if (subsidyHeader.indexOf('亿元') >= 0) subsidyFactor = 10000;
     else if (subsidyHeader.indexOf('万') >= 0) subsidyFactor = 1;
     else if (subsidyHeader.indexOf('元') >= 0) subsidyFactor = 0.0001;
-    var rows = [], estimatedCount = 0, derivedCount = 0;
+    var rows = [], derivedCount = 0;
     for (var r = 1; r < matrix.length; r++) {
       var row = matrix[r];
       var rowLabel = '第 ' + (r + 1) + ' 行';
@@ -1430,29 +1624,27 @@
       var subsidy = null, unit = null, origin = '';
       if (subsidyRaw !== '') {
         subsidy = parseImportNumber(subsidyRaw) * subsidyFactor;
-        if (!isFinite(subsidy) || subsidy <= 0) { errors.push(rowLabel + '：补助金额无效，已跳过。'); continue; }
+        if (!isFinite(subsidy) || subsidy <= 0) { errors.push(rowLabel + '：财政拨款无效，已跳过。'); continue; }
         unit = subsidy / visitors;
         origin = 'user';
       } else if (unitRaw !== '') {
         unit = parseImportNumber(unitRaw);
-        if (!isFinite(unit) || unit <= 0) { errors.push(rowLabel + '：单位补助无效，已跳过。'); continue; }
+        if (!isFinite(unit) || unit <= 0) { errors.push(rowLabel + '：单位拨款无效，已跳过。'); continue; }
         subsidy = unit * visitors;
         origin = 'unit';
         derivedCount++;
       } else {
-        subsidy = 500;
-        unit = subsidy / visitors;
-        origin = 'estimate';
-        estimatedCount++;
+        errors.push(rowLabel + '：缺少财政拨款或单位拨款，已跳过。');
+        continue;
       }
       var yearRaw = importCell(row, cols.year);
-      var year = 2024;
+      var year = META.defaultYear || 2025;
       if (yearRaw !== '') {
         var yn = parseImportNumber(yearRaw);
         if (isFinite(yn) && yn > 0) year = Math.round(yn);
-        else warnings.push(rowLabel + '：年份无效，已按 2024 处理。');
+        else warnings.push(rowLabel + '：年份无效，已按 ' + year + ' 处理。');
       }
-      if (year !== 2024) warnings.push(rowLabel + '：年份 ' + year + ' 非平台基准年 2024，比较时请注意口径。');
+      if (year !== state.year) warnings.push(rowLabel + '：年份 ' + year + ' 与平台当前年 ' + state.year + ' 不同，比较时请注意口径。');
       rows.push({
         source: 'import',
         name: name,
@@ -1461,14 +1653,13 @@
         year: year,
         visitors: visitors,
         subsidy: subsidy,
-        unitSubsidy: unit,
+        unitFiscal: unit,
         origin: origin,
-        estimated: origin === 'estimate',
+        estimated: false,
         note: importCell(row, cols.note)
       });
     }
-    if (estimatedCount) warnings.push('有 ' + estimatedCount + ' 馆未提供补助金额或单位补助，已按平台口径 500 万元/馆估算。');
-    if (derivedCount) warnings.push('有 ' + derivedCount + ' 馆只提供了单位补助，补助金额由“单位补助 × 观众量”反算。');
+    if (derivedCount) warnings.push('有 ' + derivedCount + ' 馆只提供了单位拨款，财政拨款由“单位拨款 × 观众量”反算。');
     if (!rows.length) errors.push('没有可用的数据行，请检查表头与数值后重试。');
     return { rows: rows, errors: errors, warnings: warnings, fileName: fileName || '' };
   }
@@ -1587,25 +1778,37 @@
     downloadTextFile('实验四_导入示例.csv', IMPORT_SAMPLE_CSV + '\r\n');
   }
   function importOriginLabel(origin) {
-    return { platform: '平台基准', user: '用户提供', unit: '由单位补助反算', estimate: '按 500 万元估算' }[origin] || '—';
+    return { platform: '平台基准', user: '用户提供', unit: '由单位拨款反算' }[origin] || '—';
   }
   function truncateImportName(name, max) {
     name = String(name || '');
     return name.length > max ? name.slice(0, max - 1) + '…' : name;
   }
+  function platformYearStats() {
+    var list = fiscalMuseums(yearMuseums(state.year));
+    var totalV = sum(list, function (m) { return m.visitors; });
+    var totalF = sum(list, function (m) { return m.fiscalWan; });
+    var units = list.map(function (m) { return m.fiscalWan / m.visitors; });
+    return {
+      list: list, n: list.length, totalV: totalV, totalF: totalF,
+      meanUnit: totalV ? totalF / totalV : 0,
+      maxUnit: units.length ? Math.max.apply(null, units) : 0,
+      minUnit: units.length ? Math.min.apply(null, units) : 0
+    };
+  }
   function importCombinedRows() {
-    var out = M.map(function (m) {
+    var out = fiscalMuseums(yearMuseums(state.year)).map(function (m) {
       return {
         rowKey: 'p:' + m.id, source: 'platform', name: m.museum, shortName: m.shortName,
-        province: m.province, region: m.region, regionKey: m.regionKey, year: 2024,
-        visitors: m.visitors, subsidy: m.subsidyWan, unitSubsidy: m.unitSubsidy,
+        province: m.province, region: m.region, regionKey: m.regionKey, year: state.year,
+        visitors: m.visitors, subsidy: m.fiscalWan, unitFiscal: m.fiscalWan / m.visitors,
         origin: 'platform', note: m.note, mid: m.id
       };
     });
     importState.rows.forEach(function (r, i) {
       out.push({
         rowKey: 'i:' + i, source: 'import', name: r.name, province: r.province, region: r.region,
-        year: r.year, visitors: r.visitors, subsidy: r.subsidy, unitSubsidy: r.unitSubsidy,
+        year: r.year, visitors: r.visitors, subsidy: r.subsidy, unitFiscal: r.unitFiscal,
         origin: r.origin, estimated: r.estimated, note: r.note
       });
     });
@@ -1620,103 +1823,118 @@
         '区域': r.region,
         '年份': r.year,
         '观众量(万)': round(r.visitors, 1),
-        '补助(万)': round(r.subsidy, 1),
-        '单位补助(元/人)': round(r.unitSubsidy, 4),
-        '较平台均值(%)': round((r.unitSubsidy / META.meanUnitSubsidy - 1) * 100, 1),
-        '补助依据': importOriginLabel(r.origin)
+        '财政拨款(万)': round(r.subsidy, 1),
+        '单位拨款(元/人)': round(r.unitFiscal, 4),
+        '较平台均值(%)': round((r.unitFiscal / platformYearStats().meanUnit - 1) * 100, 1),
+        '拨款依据': importOriginLabel(r.origin)
       };
     });
   }
 
   function pageHome() {
-    var rowsByUnit = sortedRows(M, 'unitSubsidy', 'desc');
-    var maxUnit = rowsByUnit[0].unitSubsidy;
-    var previewIds = [rowsByUnit[0], rowsByUnit[1], rowsByUnit[2], rowsByUnit[3], rowsByUnit[rowsByUnit.length - 1]];
+    var comp = yearMuseums(2025).filter(function (m) { return m.comparable6; });
+    var fiscalRows = sortedRows(comp, 'unitFiscal', 'desc');
+    var maxUnit = fiscalRows[0].unitFiscal;
+    var previewIds = [fiscalRows[0], fiscalRows[1], fiscalRows[2], fiscalRows[3], fiscalRows[fiscalRows.length - 1]];
     var bars = previewIds.map(function (m) {
-      var width = Math.max(9, m.unitSubsidy / maxUnit * 100);
-      return '<div class="hp-bar-row"><span class="hp-bar-name">' + esc(m.shortName) + '</span><div class="hp-bar-track"><i style="width:' + f1(width) + '%;background:' + (MUSEUM_COLORS[m.id] || REGION_META[m.regionKey].color) + '"></i></div><b>' + f2(m.unitSubsidy) + '</b></div>';
+      var width = Math.max(9, m.unitFiscal / maxUnit * 100);
+      var ai = m.visitorNature === 'AI估算' ? '△' : '';
+      return '<div class="hp-bar-row"><span class="hp-bar-name">' + esc(m.shortName) + '</span><div class="hp-bar-track"><i style="width:' + f1(width) + '%;background:' + (MUSEUM_COLORS[m.id] || REGION_META[m.regionKey].color) + '"></i></div><b>' + f2(m.unitFiscal) + ai + '</b></div>';
     }).join('');
     var mods = [
-      { key: 'm1', num: 'M1', title: '单位补助排名', desc: '每馆 500 万元 ÷ 观众量，谁的单位补助最高、谁最低。', cta: '查看 M1' },
-      { key: 'm2', num: 'M2', title: '份额偏离', desc: '每馆 11.1% 的补助份额，与观众量份额相差多少个百分点。', cta: '查看 M2' },
-      { key: 'm3', num: 'M3', title: '分担结构', desc: '中央与地方怎样分担？分档会不会改变总额与错配。', cta: '查看 M3' },
-      { key: 'm4', num: 'M4', title: '重分配模拟', desc: '拖动 w：从维持 500 万元定额，到完全按观众量分配。', cta: '查看 M4' }
+      { key: 'm1', num: 'M1', title: '单位拨款排名', desc: '2025 年财政拨款 ÷ 观众量；含一次性资金与 AI 估算标注。', cta: '查看 M1' },
+      { key: 'm2', num: 'M2', title: '份额偏离', desc: '财政拨款份额与观众量份额相差多少个百分点；并与“按馆均分”反事实比较。', cta: '查看 M2' },
+      { key: 'm3', num: 'M3', title: '年度变化', desc: '6 家可比馆 2022—2025 财政趋势：2025 年较 2023 年 +8.5%。', cta: '查看 M3' },
+      { key: 'm4', num: 'M4', title: '重分配模拟', desc: '拖动 w：从维持现行财政拨款，到完全按观众量分配。', cta: '查看 M4' }
     ];
     var modHTML = mods.map(function (x) {
       return '<a class="home-module" href="#/' + x.key + '" data-nav="' + x.key + '"><span class="home-module-num">' + x.num + '</span><h4>' + x.title + '</h4><p>' + x.desc + '</p><span class="home-module-cta">' + x.cta + ' →</span></a>';
     }).join('');
-    var features = ['筛选即时重算', '单击图表联动', '双击进入馆详情', '区域下钻', '组件放大 / 查看数据', '导出 CSV', '一键导出完整报告', 'w 滑杆模拟', '导入其他博物馆对比', '折线颜色 / 样式自定义'];
+    var features = ['年份 / 数据性质筛选', '筛选即时重算', '单击图表联动', '双击进入馆详情', '区域下钻', '组件放大 / 查看数据', '导出 CSV', '一键导出完整报告', 'w 滑杆模拟', '导入其他博物馆对比', '折线颜色 / 样式自定义'];
     var chips = features.map(function (f) { return '<span class="home-chip">' + f + '</span>'; }).join('');
+    var y25 = META.yearTotals['2025'];
+    var compYoy2023 = (META.comparable6Fiscal['2025'] / META.comparable6Fiscal['2023'] - 1) * 100;
     var hero = '<section class="home-hero"><div class="home-hero-deco" aria-hidden="true">' + ICON.river + '</div>' +
       '<div class="home-hero-copy"><div class="home-eyebrow"><b>实验四</b> · 数据可视化工具说明</div>' +
-      '<h2>把“补助与观众量”的错配<br><em>变成一张会回答问题的图</em></h2>' +
-      '<p>这是一个纯静态、可离线打开的数据可视化工具：把 9 家省级博物馆的补助、观众量、分担结构与重分配规则放在同一个仪表板里。你可以从总览看差距，用筛选器缩小范围，再进入 M1—M4 查看规则计算与模拟结果。</p>' +
+      '<h2>把 2019—2025 年的客流与财政拨款<br><em>变成一张会回答问题的图</em></h2>' +
+      '<p>这是一个纯静态、可离线打开的数据可视化工具：11 家重点博物馆 × 7 年 × 2 指标 = 154 格完整面板，区分实测、原有推算与 AI 估算。可按年份与数据性质筛选，查看单位拨款、份额偏离、年度变化与重分配模拟。</p>' +
       '<div class="home-cta"><a class="btn primary" href="#/overview" data-nav="overview">进入总览 →</a><a class="btn ghost" href="#/m4" data-nav="m4">直接看重分配模拟</a></div>' +
-      '<div class="home-meta"><span>2024 基准年</span><span>9 家省级馆</span><span>4,500 万元补助</span><span>可交互 · 离线运行</span></div></div>' +
-      '<div class="home-preview"><div class="hp-card"><div class="hp-head"><div><div class="hp-kicker">PREVIEW</div><h3>单位补助排名</h3></div><span class="hp-unit">2024 · 元/人</span></div>' +
+      '<div class="home-meta"><span>2019—2025</span><span>11 家重点馆</span><span>154 格完整面板</span><span>31 格 AI 估算</span><span>可交互 · 离线运行</span></div></div>' +
+      '<div class="home-preview"><div class="hp-card"><div class="hp-head"><div><div class="hp-kicker">PREVIEW</div><h3>6 家可比馆 2025 单位拨款</h3></div><span class="hp-unit">2025 · 元/人</span></div>' +
       '<div class="hp-bars">' + bars + '</div>' +
-      '<div class="hp-foot"><span>最高 <b>' + esc(rowsByUnit[0].shortName) + ' ' + f2(rowsByUnit[0].unitSubsidy) + '</b></span><span>最低 <b>' + esc(rowsByUnit[rowsByUnit.length - 1].shortName) + ' ' + f2(rowsByUnit[rowsByUnit.length - 1].unitSubsidy) + '</b></span><span class="hp-ratio">' + f1(META.unitRatio) + ' 倍</span></div>' +
-      '<div class="hp-note">每馆 500 万元 ÷ 观众量 = 单位补助；观众量越高，单位补助越低。预览只列出最高四馆与最低一馆。</div></div></div></section>';
+      '<div class="hp-foot"><span>最高 <b>' + esc(fiscalRows[0].shortName) + ' ' + f2(fiscalRows[0].unitFiscal) + '</b></span><span>最低 <b>' + esc(fiscalRows[fiscalRows.length - 1].shortName) + ' ' + f2(fiscalRows[fiscalRows.length - 1].unitFiscal) + '</b></span><span class="hp-ratio">' + f1(fiscalRows[0].unitFiscal / fiscalRows[fiscalRows.length - 1].unitFiscal) + ' 倍</span></div>' +
+      '<div class="hp-note">6 家可比馆 = 陕历博、山西、山东、四川、宁夏、孔子；2022—2025 财政无 AI、无一次性资金；其中山西、四川、孔子 2025 年客流为 AI 估算（△）。</div></div></div></section>';
     var stats = '<div class="home-stats">' +
-      '<div class="home-stat"><div class="home-stat-label">补助总额</div><div class="home-stat-value">' + f0(META.totalSubsidyWan) + ' <small>万元</small></div><div class="home-stat-sub">' + META.n + ' 馆 × 500 万元/馆</div></div>' +
-      '<div class="home-stat"><div class="home-stat-label">观众量合计</div><div class="home-stat-value">' + f1(META.totalVisitorsWan) + ' <small>万人次</small></div><div class="home-stat-sub">2024 基准年 · 9 馆合计</div></div>' +
-      '<div class="home-stat"><div class="home-stat-label">单位补助均值</div><div class="home-stat-value">' + f2(META.meanUnitSubsidy) + ' <small>元/人</small></div><div class="home-stat-sub">补助总额 ÷ 观众量合计</div></div>' +
-      '<div class="home-stat"><div class="home-stat-label">单位补助极差</div><div class="home-stat-value">' + f1(META.unitRatio) + ' <small>倍</small></div><div class="home-stat-sub">最高 ' + f2(META.maxUnitSubsidy) + ' · 最低 ' + f2(META.minUnitSubsidy) + '</div></div></div>';
+      '<div class="home-stat"><div class="home-stat-label">2025 全量财政拨款</div><div class="home-stat-value">' + f0(y25.fiscalWan) + ' <small>万元</small></div><div class="home-stat-sub">11 馆 · 含一次性资金与 AI 估算，仅量级参考</div></div>' +
+      '<div class="home-stat"><div class="home-stat-label">2025 全量观众量</div><div class="home-stat-value">' + f1(y25.visitorsWan) + ' <small>万人次</small></div><div class="home-stat-sub">11 馆 · 其中 3 馆客流为 AI 估算</div></div>' +
+      '<div class="home-stat"><div class="home-stat-label">6 家可比馆 2025 财政</div><div class="home-stat-value">' + f0(META.comparable6Fiscal['2025']) + ' <small>万元</small></div><div class="home-stat-sub">较 2023 年 ' + signedPct(compYoy2023, 1) + ' · 无 AI、无一次性</div></div>' +
+      '<div class="home-stat"><div class="home-stat-label">数据完整性</div><div class="home-stat-value">' + META.totalCells + ' <small>/ ' + META.totalCells + ' 格</small></div><div class="home-stat-sub">实测 ' + META.dataNatureCounts['实测'] + ' · 原有推算 ' + META.dataNatureCounts['原有推算'] + ' · AI 估算 ' + META.dataNatureCounts['AI估算'] + '</div></div></div>';
     var modules = '<section class="home-section"><div class="home-section-head"><div><div class="home-kicker">MODULES</div><h3>四个分析模块，回答四类问题</h3><p>每个模块都把“规则怎么算”和“图上怎么看”放在一起；点击卡片即可进入。</p></div></div><div class="home-modules">' + modHTML + '</div></section>';
     var steps = '<section class="home-section"><div class="home-section-head"><div><div class="home-kicker">HOW TO USE</div><h3>三步开始使用</h3><p>从总览看全局，用筛选缩小范围，再进入模块找答案。</p></div></div><div class="home-steps">' +
-      '<div class="home-step"><span class="home-step-num">01</span><h4>先看总览</h4><p>4 个 KPI、单位补助排名、观众量 × 单位补助散点与 9 馆小倍数，快速感受“每馆 500 万元定额”带来的差距。</p></div>' +
-      '<div class="home-step"><span class="home-step-num">02</span><h4>用筛选器缩小范围</h4><p>在顶部选择博物馆、区域或分担档次；所有图表与指标会按当前范围真实重算，筛选状态还会写入 URL。</p></div>' +
-      '<div class="home-step"><span class="home-step-num">03</span><h4>点图深入</h4><p>单击图表筛选联动，双击或点 tooltip 进入馆详情；每张普通图表卡片右上角还可放大、查看数据和导出 CSV。</p></div>' +
+      '<div class="home-step"><span class="home-step-num">01</span><h4>先看总览</h4><p>4 个 KPI、单位拨款排名、观众量 × 单位拨款散点与 11 馆小倍数（2019—2025），快速了解 2025 年全量 11 馆与 6 家可比馆的差异。</p></div>' +
+      '<div class="home-step"><span class="home-step-num">02</span><h4>用筛选器缩小范围</h4><p>在顶部选择年份、博物馆、区域、馆类或数据性质（全部 / 实测+原有推算 / 仅 AI）；所有图表与指标会按当前范围真实重算，筛选状态写入 URL。</p></div>' +
+      '<div class="home-step"><span class="home-step-num">03</span><h4>点图深入</h4><p>单击图表筛选联动，双击图表进入馆详情；每张普通图表卡片右上角还可放大、查看数据和导出 CSV。</p></div>' +
       '</div><div class="home-chips">' + chips + '</div></section>';
     var boundary = '<section class="home-section"><div class="home-section-head"><div><div class="home-kicker">READ CAREFULLY</div><h3>工具能回答什么，不能回答什么</h3><p>把“规则计算”和“因果结论”分开，是读懂这张仪表板的前提。</p></div></div><div class="home-boundary">' +
-      '<div class="home-bound can"><h4><i class="home-dot" style="background:#2563eb"></i>可以回答</h4><ul><li>现行 500 万元定额下，各馆单位补助是多少、差距有多大。</li><li>每馆 11.1% 的补助份额与观众量份额相差多少个百分点。</li><li>中央与地方如何分担，分档是否改变总额或错配。</li><li>若把补助按观众量重新分配，各馆增减多少（规则模拟）。</li></ul></div>' +
-      '<div class="home-bound cannot"><h4><i class="home-dot" style="background:#94a3b8"></i>不能回答</h4><ul><li>观众量为什么变化：数据只描述结果，不提供原因识别。</li><li>补助是否会改变观众量：n=9、单年基准，无对照与外生冲击。</li><li>把模拟结果当成政策预测：它只是按公式重算的推演。</li><li>与其他年份或其他馆比较：当前只有 2024 年的完整补助口径。</li></ul></div>' +
+      '<div class="home-bound can"><h4><i class="home-dot" style="background:#2563eb"></i>可以回答</h4><ul><li>2025 年 11 馆全量财政拨款与观众量、单位拨款与份额偏离。</li><li>6 家可比馆 2022—2025 年财政拨款的趋势（无 AI、无一次性）。</li><li>哪些格是实测、原有推算或 AI 估算，以及每格的方法、置信度与参考区间。</li><li>若把财政拨款按观众量重新分配，各馆增减多少（规则模拟）。</li></ul></div>' +
+      '<div class="home-bound cannot"><h4><i class="home-dot" style="background:#94a3b8"></i>不能回答</h4><ul><li>用 AI 估算做精确同比、贡献率、考核或决算引用：AI 估算不是官方数。</li><li>用 2025 年一次性资金代表正常年度财力：河南、甘肃、内蒙古 2025 年含一次性项目。</li><li>观众量为什么变化、拨款是否导致观众量变化：无对照与外生冲击。</li><li>把模拟结果当成政策预测：它只是按公式重算的推演。</li></ul></div>' +
       '</div></section>';
-    var importBand = '<section class="home-import"><div><div class="home-kicker">IMPORT &amp; COMPARE</div><h3>想拿其他博物馆来比一比？</h3><p>上传 CSV 或 Excel，导入其他博物馆的观众量与补助数据，与平台 9 家省级馆同屏比较单位补助、观众量和相对均值。</p></div><a class="btn primary" href="#/import" data-nav="import">导入对比 →</a></section>';
-    var data = '<section class="home-data"><div><div class="home-kicker">DATA &amp; SOURCE</div><h3>数据口径：2024 基准年 · 9 家省级馆</h3><p>2024 年补助、分担比例与单位补助基线来自平台定位海报；2024 观众量为海报单位补助反推值；2019—2023 观众量来自实验三清洗件，仅作趋势参考，不参与补助、份额与重分配。n=9，只做规则计算与相关描述，不做因果推断。</p></div><div class="home-data-actions"><a class="btn ghost" href="#/data" data-nav="data">查看数据说明</a><a class="btn primary" href="#/overview" data-nav="overview">进入总览</a></div></section>';
-    var finalCta = '<section class="home-final"><h3>准备好从“差距”走到“模拟”了吗？</h3><p>建议路径：总览 → M1 排名 → M2 份额 → M3 分担 → M4 重分配模拟。</p><div class="home-cta home-cta-center"><a class="btn primary" href="#/overview" data-nav="overview">进入总览 →</a><a class="btn ghost" href="#/m4" data-nav="m4">直接看重分配模拟</a></div></section>';
+    var importBand = '<section class="home-import"><div><div class="home-kicker">IMPORT &amp; COMPARE</div><h3>想拿其他博物馆来比一比？</h3><p>上传 CSV 或 Excel，导入其他博物馆的观众量与财政拨款数据，与平台 11 家馆同屏比较单位拨款、观众量和相对均值。</p></div><a class="btn primary" href="#/import" data-nav="import">导入对比 →</a></section>';
+    var data = '<section class="home-data"><div><div class="home-kicker">DATA &amp; SOURCE</div><h3>数据口径：11 家重点馆 · 2019—2025 · 154 格完整面板</h3><p>主数据源 S06/S07：实测 117 格、原有推算 6 格、AI 估算 31 格；AI 估算 28 格在财政、3 格在客流。2025 年河南、甘肃、内蒙古财政含一次性资金（†）；6 家可比馆（2022—2025）是唯一无 AI、无一次性的趋势口径。S01—S05 为历史版本与原始出处。引用 AI 估算须标注方法、置信度与参考区间。</p></div><div class="home-data-actions"><a class="btn ghost" href="#/data" data-nav="data">查看数据说明</a><a class="btn primary" href="#/overview" data-nav="overview">进入总览</a></div></section>';
+    var finalCta = '<section class="home-final"><h3>准备好从“差距”走到“模拟”了吗？</h3><p>建议路径：总览 → M1 排名 → M2 份额 → M3 年度变化（6 家可比）→ M4 重分配模拟。</p><div class="home-cta home-cta-center"><a class="btn primary" href="#/overview" data-nav="overview">进入总览 →</a><a class="btn ghost" href="#/m4" data-nav="m4">直接看重分配模拟</a></div></section>';
     return pageHead('HOME · DATA VISUALIZATION', '首页', '了解这个可视化工具能做什么、怎么用，以及它的数据边界；准备好后直接进入总览或任一分析模块。', '<span class="scope-pill">实验四 · 可视化工具说明</span>') +
       '<div class="home">' + hero + stats + modules + steps + boundary + importBand + data + finalCta + '</div>';
   }
 
   function pageOverview(scope) {
     var S = computeScope(scope, 1);
-    if (!S) return pageHead('OVERVIEW · 2024 基准年', '总览', '', scopePill(0)) + emptyState();
+    if (!S) return pageHead('OVERVIEW · ' + state.year, '总览', '', scopePill(0)) + emptyState();
     var maxR = S.maxUnitRow, minR = S.minUnitRow;
+    var topVisitor = sortedRows(S.rows, 'visitors', 'desc')[0];
+    var aiCount = S.rows.filter(function (r) { return r.m.hasAI; }).length;
+    var otCount = S.rows.filter(function (r) { return r.m.oneTime; }).length;
+    var comp = yearMuseums(2025).filter(function (m) { return m.comparable6; });
+    var compRows = comp.map(function (m) { return { m: m }; });
+    var compYoy2023 = (META.comparable6Fiscal['2025'] / META.comparable6Fiscal['2023'] - 1) * 100;
     var hero = '<section class="hero-ask"><div class="hero-deco" aria-hidden="true">' + ICON.river + '</div>' +
       '<div class="hero-kicker">核心问题</div>' +
-      '<h2>每馆每年 <em>500 万元</em> 定额拨付，' + (S.n === 9 ? '九馆' : S.n + ' 馆') + '单位观众补助相差 <em>' + f1(S.unitRange) + ' 倍</em>。</h2>' +
-      '<p>' + esc(maxR.m.shortName) + ' ' + f2(maxR.unitSubsidy) + ' 元/人、' + esc(minR.m.shortName) + ' ' + f2(minR.unitSubsidy) + ' 元/人，均值 ' + f2(S.meanUnit) + ' 元/人。若 ' + f0(S.totalSub) + ' 万元按观众量重新分配，各馆应增减多少？</p>' +
-      '<div class="hero-badges"><span>2024 基准年</span><span>' + S.n + ' 家省级馆</span><span>4 个分析模块</span><span>可复现 · 离线</span></div></section>';
+      '<h2>' + state.year + ' 年 ' + S.n + ' 馆财政拨款合计 <em>' + f0(S.totalFiscal) + ' 万元</em>，单位观众拨款相差 <em>' + f1(S.unitRange) + ' 倍</em>。</h2>' +
+      '<p>' + esc(maxR.m.shortName) + ' ' + f2(maxR.unitFiscal) + ' 元/人、' + esc(minR.m.shortName) + ' ' + f2(minR.unitFiscal) + ' 元/人，均值 ' + f2(S.meanUnit) + ' 元/人。当前范围含 AI 估算 ' + aiCount + ' 馆年、一次性资金 ' + otCount + ' 馆；若把这笔钱按观众量重新分配，各馆应增减多少？</p>' +
+      '<div class="hero-badges"><span>' + state.year + ' 年</span><span>' + S.n + ' / ' + META.n + ' 馆</span><span>AI 估算 ' + aiCount + ' 馆年</span><span>一次性资金 ' + otCount + ' 馆</span><span>可复现 · 离线</span></div></section>';
     var kpis = kpiGrid([
-      { label: '补助总额', value: f0(S.totalSub) + ' <small>万元</small>', sub: S.n + ' 馆 × 500 万元/馆 · 当前筛选范围' },
-      { label: '观众量合计', value: f1(S.totalV) + ' <small>万人次</small>', sub: '2024 年 · 海报单位补助反推口径' },
-      { label: '单位补助均值', value: f2(S.meanUnit) + ' <small>元/人</small>', sub: '补助总额 ÷ 观众量合计' },
-      { label: '单位补助极差', value: f1(S.unitRange) + ' <small>倍</small>', sub: '最高 ' + esc(maxR.m.shortName) + ' ' + f2(maxR.unitSubsidy) + ' · 最低 ' + esc(minR.m.shortName) + ' ' + f2(minR.unitSubsidy) }
+      { label: '财政拨款合计', value: f0(S.totalFiscal) + ' <small>万元</small>', sub: state.year + ' 年 · 含 AI 估算 ' + S.rows.filter(function (r) { return r.m.fiscalNature === 'AI估算'; }).length + ' 馆 / 一次性 ' + otCount + ' 馆' },
+      { label: '观众量合计', value: f1(S.totalV) + ' <small>万人次</small>', sub: state.year + ' 年 · AI 客流 ' + S.rows.filter(function (r) { return r.m.visitorNature === 'AI估算'; }).length + ' 馆' },
+      { label: '单位拨款均值', value: f2(S.meanUnit) + ' <small>元/人</small>', sub: '财政拨款总额 ÷ 观众量合计' },
+      { label: '单位拨款极差', value: f1(S.unitRange) + ' <small>倍</small>', sub: '最高 ' + esc(maxR.m.shortName) + ' ' + f2(maxR.unitFiscal) + ' · 最低 ' + esc(minR.m.shortName) + ' ' + f2(minR.unitFiscal) }
     ]);
     var cards = [
       card({
-        id: 'ov_rank', title: '单位补助排名', subtitle: '每馆 500 万元定额 ÷ 2024 年观众量；虚线为均值 ' + f2(S.meanUnit) + ' 元/人；单击联动筛选，双击进馆详情', span: 'span-7', meta: { unit: '元/人', source: 'S01 海报 / S02 实验三', caliber: '500 万 ÷ 2024 观众量', missing: '0%' },
-        rows: function () { return sortedRows(S.rows, 'unitSubsidy', 'desc').map(function (r) { return { '博物馆': r.museum, '省份': r.province, '区域': r.region, '2024观众量(万)': r.visitors, '单位补助(元/人)': round(r.unitSubsidy, 4), '排名': r.rankU }; }); },
-        draw: function (el) { chartBox(el, optRank(sortedRows(S.rows, 'unitSubsidy', 'desc'), S), 360, chartClick, chartDblClick); }
+        id: 'ov_rank', title: '单位拨款排名', subtitle: state.year + ' 年财政拨款 ÷ 观众量；虚线为均值 ' + f2(S.meanUnit) + ' 元/人；† = 含一次性资金，△ = 财政 AI 估算；单击联动，双击进馆详情', span: 'span-7', meta: { unit: '元/人', source: 'S06/S07 面板', caliber: state.year + ' 年一般公共预算财政拨款 ÷ 观众量', missing: 'AI 估算 ' + aiCount + ' 馆年 / 一次性 ' + otCount + ' 馆' },
+        rows: function () { return sortedRows(S.rows, 'unitFiscal', 'desc').map(function (r) { return { '博物馆': r.museum, '省份': r.province, '区域': r.region, '观众量(万)': r.visitors, '单位拨款(元/人)': round(r.unitFiscal, 4), '财政性质': r.m.fiscalNature, '客流性质': r.m.visitorNature, '一次性': r.m.oneTime ? '是' : '', '排名': r.rankU }; }); },
+        draw: function (el) { chartBox(el, optRank(sortedRows(S.rows, 'unitFiscal', 'desc'), S), 360, chartClick, chartDblClick); }
       }),
       card({
-        id: 'ov_scatter', title: '观众量 × 单位补助', subtitle: '观众量越大，单位补助越低——定额拨付下的反比例关系', span: 'span-5', meta: { unit: '万人次 / 元·人⁻¹', source: 'S01 海报 / S02 实验三', caliber: '2024 基准年', missing: '0%' },
-        rows: function () { return sortedRows(S.rows, 'visitors', 'desc').map(function (r) { return { '博物馆': r.museum, '2024观众量(万)': r.visitors, '单位补助(元/人)': round(r.unitSubsidy, 4) }; }); },
+        id: 'ov_scatter', title: '观众量 × 单位拨款', subtitle: '实际财政拨款并非简单反比：' + esc(maxR.m.shortName) + '观众量第 ' + maxR.rankV + '、单位拨款第 ' + maxR.rankU + '；' + esc(topVisitor.m.shortName) + '观众量第 1、单位拨款第 ' + topVisitor.rankU, span: 'span-5', meta: { unit: '万人次 / 元·人⁻¹', source: 'S06/S07 面板', caliber: state.year + ' 年财政口径 · 当前范围', missing: 'AI 估算 ' + aiCount + ' 馆年 / 一次性 ' + otCount + ' 馆' },
+        rows: function () { return sortedRows(S.rows, 'visitors', 'desc').map(function (r) { return { '博物馆': r.museum, '观众量(万)': r.visitors, '单位拨款(元/人)': round(r.unitFiscal, 4), '数据性质': r.m.visitorNature + ' / ' + r.m.fiscalNature }; }); },
         draw: function (el) { chartBox(el, optScatter(S.rows, S), 360, chartClick, chartDblClick); }
       }),
       card({
-        id: 'ov_region', title: '区域梯队', subtitle: state.drill ? '已下钻：' + REGION_META[state.drill].label + ' · 单击馆筛选，双击进馆详情' : '区域合计 · 单击区域下钻到馆，面包屑上钻', span: 'span-12', meta: { unit: '万人次', source: 'S01 海报 / S02 实验三', caliber: '当前范围按区域汇总', missing: '0%' },
+        id: 'ov_region', title: '区域梯队（' + state.year + ' 财政口径）', subtitle: state.drill ? '已下钻：' + REGION_META[state.drill].label + ' · 单击馆筛选，双击进馆详情' : '区域合计 · 单击区域下钻到馆，面包屑上钻；当前范围按区域汇总', span: 'span-12', meta: { unit: '万人次', source: 'S06/S07 面板', caliber: '当前范围按区域汇总（财政口径）', missing: 'AI 估算 ' + aiCount + ' 馆年 / 一次性 ' + otCount + ' 馆' },
         rows: function () { return regionRows(getScope()); },
         draw: function (el) { drawRegionChart(el, getScope()); }
       }),
       card({
-        id: 'ov_sm', title: '9 馆观众量小倍数（2019—2024）', subtitle: '折线按区域着色（右上角样式按钮可自定义颜色与线条），九格同刻度；灰色表示当前筛选外；每馆卡片可单独收起', span: 'span-12', tools: false, styleTool: true, meta: { unit: '万人次', source: 'S02 实验三 / S01 海报', caliber: '2019—2023 历史参考；2024 基准年', missing: '0%' },
+        id: 'ov_comparable', title: '6 家可比馆财政趋势（2022—2025）', subtitle: '陕历博、山西、山东、四川、宁夏、孔子；2022—2025 财政无 AI、无一次性；2025 年较 2023 年 ' + signedPct(compYoy2023, 1), span: 'span-12', meta: { unit: '万元', source: 'S06/S07 面板', caliber: '6 家可比馆 2022—2025 财政合计', missing: '0%（6 馆均无 AI/一次性）' },
+        rows: function () { return [2022, 2023, 2024, 2025].map(function (year) { return { '年份': year, '6 家可比馆财政合计(万)': META.comparable6Fiscal[String(year)], '同比(%)': META.comparable6FiscalYoy[String(year)] == null ? null : round(META.comparable6FiscalYoy[String(year)], 2) }; }); },
+        draw: function (el) { chartBox(el, optFiscalTrend(compRows, [2022, 2023, 2024, 2025]), 360); }
+      }),
+      card({
+        id: 'ov_sm', title: '11 馆观众量小倍数（2019—2025）', subtitle: '折线按区域着色（右上角样式按钮可自定义颜色与线条），11 格同刻度；秦陵体量最大；大点 = 当前年份；灰色表示当前筛选外；每馆卡片可单独收起', span: 'span-12', tools: false, styleTool: true, meta: { unit: '万人次', source: 'S06/S07 面板', caliber: '2019—2025 完整面板', missing: 'AI 客流 3 格（2025 山西/四川/孔子）' },
         rows: function () { return historyRowsAll(); },
         draw: function (el) { drawSmallMultiples(el, getScope()); }
       })
     ].join('');
-    return pageHead('OVERVIEW · 2024 基准年', '总览', '先看差距，再看结构：9 家省级馆每馆 500 万元定额下，单位观众补助与观众量之间的错配。', scopePill(scope.length)) + hero + kpis + '<div class="grid">' + cards + '</div>';
+    return pageHead('OVERVIEW · ' + state.year + ' · 2019—2025', '总览', '2019—2025 完整面板：实测、原有推算与 AI 估算分层标注；2025 年全量 11 馆与 6 家可比馆对照。', scopePill(scope.length)) + hero + kpis + scopeWarning(S) + '<div class="grid">' + cards + '</div>';
   }
 
   // ---------- M1 ----------
@@ -1724,53 +1942,62 @@
     return [
       { key: 'museum', label: '博物馆', sort: function (r) { return r.museum; }, render: function (r) { return '<button type="button" class="museum-link" data-action="detail" data-id="' + r.m.id + '">' + esc(r.museum) + '</button>'; } },
       { key: 'region', label: '区域', sort: function (r) { return r.region; }, render: function (r) { return '<span class="tag region-' + r.m.regionKey + '">' + r.region + '</span>'; } },
-      { key: 'visitors', label: '2024 观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } },
+      { key: 'visitors', label: state.year + ' 观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } },
       { key: 'rankV', label: '观众量排名', align: 'right', sort: function (r) { return r.rankV; }, render: function (r) { return '第 ' + r.rankV + ' 名'; } },
-      { key: 'unitSubsidy', label: '单位补助（元/人）', align: 'right', sort: function (r) { return r.unitSubsidy; }, render: function (r) { return '<b>' + f2(r.unitSubsidy) + '</b>'; } },
-      { key: 'rankU', label: '单位补助排名', align: 'right', sort: function (r) { return r.rankU; }, render: function (r) { return '第 ' + r.rankU + ' 名'; } },
-      { key: 'vsMean', label: '较当前均值', align: 'right', sort: function (r) { return r.unitSubsidy / S.meanUnit - 1; }, render: function (r) { return signedPct((r.unitSubsidy / S.meanUnit - 1) * 100, 1); } },
+      { key: 'unitFiscal', label: '单位拨款（元/人）', align: 'right', sort: function (r) { return r.unitFiscal; }, render: function (r) { return '<b>' + f2(r.unitFiscal) + '</b>' + (r.m.oneTime ? '†' : '') + (r.m.fiscalNature === 'AI估算' ? '△' : ''); } },
+      { key: 'rankU', label: '单位拨款排名', align: 'right', sort: function (r) { return r.rankU; }, render: function (r) { return '第 ' + r.rankU + ' 名'; } },
+      { key: 'vsMean', label: '较当前均值', align: 'right', sort: function (r) { return r.unitFiscal / S.meanUnit - 1; }, render: function (r) { return signedPct((r.unitFiscal / S.meanUnit - 1) * 100, 1); } },
       { key: 'vShare', label: '观众量占比', align: 'right', sort: function (r) { return r.vShare; }, render: function (r) { return f1(r.vShare) + '%'; } },
-      { key: 'subsidyWan', label: '补助（万元）', align: 'right', sort: function (r) { return r.subsidyWan; }, render: function (r) { return f0(r.subsidyWan); } }
+      { key: 'visitorNature', label: '客流性质', sort: function (r) { return r.visitorNature; }, render: function (r) { return natureTag(r.visitorNature); } },
+      { key: 'fiscalNature', label: '财政性质', sort: function (r) { return r.fiscalNature; }, render: function (r) { return natureTag(r.fiscalNature); } },
+      { key: 'oneTime', label: '一次性', sort: function (r) { return r.m.oneTime ? 1 : 0; }, render: function (r) { return r.m.oneTime ? oneTimeTag(r.m) : '<span class="muted-line">—</span>'; } },
+      { key: 'fiscalWan', label: '财政拨款（万元）', align: 'right', sort: function (r) { return r.fiscalWan; }, render: function (r) { return f0(r.fiscalWan); } }
     ];
   }
   function pageM1(scope) {
     var S = computeScope(scope, 1);
-    if (!S) return pageHead('M1 · 单位补助排名', '单位补助排名', '', scopePill(0)) + emptyState();
-    var rowsByUnit = sortedRows(S.rows, 'unitSubsidy', 'desc');
+    if (!S) return pageHead('M1 · 单位拨款排名', '单位拨款排名', '', scopePill(0)) + emptyState();
+    var rowsByUnit = sortedRows(S.rows, 'unitFiscal', 'desc');
     var maxR = rowsByUnit[0], minR = rowsByUnit[rowsByUnit.length - 1];
     var cards = [
       card({
-        id: 'm1_rank', title: '单位补助排名', subtitle: '500 万元 ÷ 2024 观众量；虚线为均值 ' + f2(S.meanUnit) + ' 元/人；单击联动筛选，双击进馆详情', span: 'span-6', meta: { unit: '元/人', source: 'S01 海报 / S02 实验三', caliber: '2024 基准年 · 当前筛选范围', missing: '0%' },
-        rows: function () { return rowsByUnit.map(function (r) { return { '博物馆': r.museum, '省份': r.province, '区域': r.region, '2024观众量(万)': r.visitors, '单位补助(元/人)': round(r.unitSubsidy, 4), '排名': r.rankU }; }); },
+        id: 'm1_rank', title: '单位拨款排名', subtitle: state.year + ' 年财政拨款 ÷ 观众量；虚线为均值 ' + f2(S.meanUnit) + ' 元/人；† = 含一次性，△ = 财政 AI 估算；单击联动，双击进馆详情', span: 'span-6', meta: { unit: '元/人', source: 'S06/S07 面板', caliber: state.year + ' 年一般公共预算财政拨款 ÷ 观众量', missing: 'AI 估算 ' + S.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { return rowsByUnit.map(function (r) { return { '博物馆': r.museum, '省份': r.province, '区域': r.region, '观众量(万)': r.visitors, '单位拨款(元/人)': round(r.unitFiscal, 4), '财政性质': r.m.fiscalNature, '客流性质': r.m.visitorNature, '一次性': r.m.oneTime ? '是' : '', '排名': r.rankU }; }); },
         draw: function (el) { chartBox(el, optRank(rowsByUnit, S), 360, chartClick, chartDblClick); }
       }),
       card({
-        id: 'm1_rankcmp', title: '观众量排名 — 单位补助排名', subtitle: '名次对比图（哑铃图）：圆点 = 观众量排名，菱形 = 单位补助排名；横轴 1—9，越靠左名次越高；连线越长，名次倒挂越明显', span: 'span-6', meta: { unit: '名次', source: 'S01 海报', caliber: '1 = 最高 / 最多', missing: '0%' },
-        rows: function () { return rowsByUnit.slice().sort(function (a, b) { return a.rankV - b.rankV; }).map(function (r) { return { '博物馆': r.museum, '2024观众量(万)': r.visitors, '观众量排名': r.rankV, '单位补助(元/人)': round(r.unitSubsidy, 4), '单位补助排名': r.rankU, '名次差': r.rankU - r.rankV }; }); },
+        id: 'm1_rankcmp', title: '观众量排名 — 单位拨款排名', subtitle: '名次对比图（哑铃图）：圆点 = 观众量排名，菱形 = 单位拨款排名；横轴 1—' + S.n + '，越靠左名次越高；连线越长，名次错位越明显', span: 'span-6', meta: { unit: '名次', source: 'S06/S07 面板', caliber: '1 = 最高 / 最多', missing: 'AI 估算 ' + S.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { return rowsByUnit.slice().sort(function (a, b) { return a.rankV - b.rankV; }).map(function (r) { return { '博物馆': r.museum, '观众量(万)': r.visitors, '观众量排名': r.rankV, '单位拨款(元/人)': round(r.unitFiscal, 4), '单位拨款排名': r.rankU, '名次差': r.rankU - r.rankV, '一次性': r.m.oneTime ? '是' : '' }; }); },
         draw: function (el) { chartBox(el, optRankCompare(S.rows, S), 420, chartClick, chartDblClick); }
       }),
       card({
-        id: 'm1_table', title: '9 馆明细（点击表头排序）', subtitle: '单位：观众量 万人次 / 单位补助 元·人⁻¹ / 补助 万元；点击馆名进入详情', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万人 / 元·人⁻¹ / 万元', source: 'S01 海报 / S02 实验三', caliber: '2024 基准年 · 当前筛选范围', missing: '0%' },
-        rows: function () { return S.rows.map(function (r) { return { '博物馆': r.museum, '区域': r.region, '2024观众量(万)': r.visitors, '观众量排名': r.rankV, '单位补助(元/人)': round(r.unitSubsidy, 4), '单位补助排名': r.rankU, '较均值(%)': round((r.unitSubsidy / S.meanUnit - 1) * 100, 2), '观众量占比(%)': round(r.vShare, 2), '补助(万元)': r.subsidyWan, '观众量排名与补助排名是否反向': r.rankU + r.rankV === S.n + 1 ? '反向' : '不反向' }; }); },
+        id: 'm1_table', title: S.n + ' 馆明细（点击表头排序）', subtitle: '单位：观众量 万人次 / 单位拨款 元·人⁻¹ / 财政拨款 万元；点击馆名进入详情', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万人 / 元·人⁻¹ / 万元', source: 'S06/S07 面板', caliber: state.year + ' 年财政口径 · 当前筛选范围', missing: 'AI 估算 ' + S.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { return S.rows.map(function (r) { return { '博物馆': r.museum, '区域': r.region, '观众量(万)': r.visitors, '观众量排名': r.rankV, '单位拨款(元/人)': round(r.unitFiscal, 4), '单位拨款排名': r.rankU, '较均值(%)': round((r.unitFiscal / S.meanUnit - 1) * 100, 2), '观众量占比(%)': round(r.vShare, 2), '财政拨款(万元)': r.fiscalWan, '客流性质': r.m.visitorNature, '财政性质': r.m.fiscalNature, '一次性': r.m.oneTime ? '是' : '' }; }); },
         draw: function (el) { el.innerHTML = renderTable('m1_table', m1Columns(S), S.rows, { defaultKey: 'rankU', defaultDir: 'asc' }); }
       })
     ].join('');
     var maxVisitors = Math.max.apply(null, S.rows.map(function (r) { return r.visitors; }));
     var minVisitors = Math.min.apply(null, S.rows.map(function (r) { return r.visitors; }));
-    var insight = insightBar('<b>' + f1(S.unitRange) + ' 倍差距</b>：' + esc(maxR.m.shortName) + ' <b>' + f2(maxR.unitSubsidy) + '</b> 元/人，' + esc(minR.m.shortName) + ' <b>' + f2(minR.unitSubsidy) + '</b> 元/人；均值 ' + f2(S.meanUnit) + ' 元/人。补助按馆均分，观众量却最多差 ' + f1(maxVisitors / minVisitors) + ' 倍。');
-    return pageHead('M1 · 单位补助排名', '单位补助排名', '谁的单位补助最高、谁最低？排名与观众量排名完全相反，是“每馆 500 万定额”的算术结果。', scopePill(scope.length)) + insight + '<div class="grid">' + cards + '</div>';
+    var comp6 = yearMuseums(2025).filter(function (m) { return m.comparable6; });
+    var compUnitRange = Math.max.apply(null, comp6.map(function (m) { return m.unitFiscal; })) / Math.min.apply(null, comp6.map(function (m) { return m.unitFiscal; }));
+    var aiCount = S.rows.filter(function (r) { return r.m.hasAI; }).length;
+    var otCount = S.rows.filter(function (r) { return r.m.oneTime; }).length;
+    var compText = state.category === 'comparable6' ? '' : '；6 家可比馆 2025 单位拨款极差 <b>' + f1(compUnitRange) + ' 倍</b>（其中 3 馆客流为 AI 估算）';
+    var insight = insightBar('<b>' + f1(S.unitRange) + ' 倍差距</b>：' + esc(maxR.m.shortName) + ' <b>' + f2(maxR.unitFiscal) + '</b> 元/人，' + esc(minR.m.shortName) + ' <b>' + f2(minR.unitFiscal) + '</b> 元/人；均值 ' + f2(S.meanUnit) + ' 元/人。当前范围含 AI 估算 ' + aiCount + ' 馆年、一次性资金 ' + otCount + ' 馆' + compText + '。若把同一笔财政拨款按馆均分，单位拨款极差为 ' + f1(maxVisitors / minVisitors) + ' 倍。');
+    return pageHead('M1 · 单位拨款排名', '单位拨款排名', '谁的单位拨款最高、谁最低？2025 年全量含一次性资金与 AI 估算；6 家可比馆为趋势口径。', scopePill(S.n)) + scopeWarning(S) + insight + '<div class="grid">' + cards + '</div>';
   }
 
   // ---------- M2 ----------
   function m2Columns(S) {
     return [
       { key: 'museum', label: '博物馆', sort: function (r) { return r.museum; }, render: function (r) { return '<button type="button" class="museum-link" data-action="detail" data-id="' + r.m.id + '">' + esc(r.m.museum) + '</button>'; } },
-      { key: 'sShare', label: '补助份额', align: 'right', sort: function (r) { return r.sShare; }, render: function (r) { return f1(r.sShare) + '%'; } },
+      { key: 'sShare', label: '财政拨款份额', align: 'right', sort: function (r) { return r.sShare; }, render: function (r) { return f1(r.sShare) + '%'; } },
       { key: 'vShare', label: '观众量份额', align: 'right', sort: function (r) { return r.vShare; }, render: function (r) { return f1(r.vShare) + '%'; } },
       { key: 'dev', label: '份额偏离（pp）', align: 'right', sort: function (r) { return r.dev; }, render: function (r) { return '<span class="dev-num" style="color:' + DEV_COLORS[devKind(r.dev, S)] + '">' + pp(r.dev) + '</span>'; } },
       { key: 'verdict', label: '判定', sort: function (r) { return devLabel(r.dev, S); }, render: function (r) { return devBadge(r.dev, S); } },
-      { key: 'unitSubsidy', label: '单位补助（元/人）', align: 'right', sort: function (r) { return r.unitSubsidy; }, render: function (r) { return f2(r.unitSubsidy); } },
-      { key: 'visitors', label: '2024 观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } }
+      { key: 'unitFiscal', label: '单位拨款（元/人）', align: 'right', sort: function (r) { return r.unitFiscal; }, render: function (r) { return f2(r.unitFiscal); } },
+      { key: 'visitors', label: state.year + ' 观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } },
+      { key: 'nature', label: '数据性质', sort: function (r) { return r.m.hasAI ? 2 : (r.m.hasOriginal ? 1 : 0); }, render: function (r) { return natureCombinedTag(r.m) + (r.m.oneTime ? ' ' + oneTimeTag(r.m) : ''); } }
     ];
   }
   function pageM2(scope) {
@@ -1779,97 +2006,138 @@
     var rowsByDev = sortedRows(S.rows, 'dev', 'desc');
     var maxDev = rowsByDev[0], minDev = rowsByDev[rowsByDev.length - 1];
     var kpis = kpiGrid([
-      { label: '份额偏离格局', value: S.needCount + ' 正 · ' + S.richCount + ' 负 · ' + S.flatCount + ' 平', sub: '偏离 = 观众量份额 − 补助份额；基准份额 ' + f1(S.baseShare) + '%' },
-      { label: '偏离绝对值合计', value: f1(S.absDevSum) + ' <small>pp</small>', sub: '各馆偏离取绝对值后求和' },
-      { label: '最大正偏离', value: esc(maxDev.m.shortName) + ' ' + pp(maxDev.dev), sub: '观众量份额高于补助份额 → 相对补助不足' },
-      { label: '最大负偏离', value: esc(minDev.m.shortName) + ' ' + pp(minDev.dev), sub: '观众量份额低于补助份额 → 相对补助富余' }
+      { label: '份额偏离格局', value: S.needCount + ' 正 · ' + S.richCount + ' 负 · ' + S.flatCount + ' 平', sub: '偏离 = 观众量份额 − 财政拨款份额' },
+      { label: '偏离绝对值合计', value: f1(S.absDevSum) + ' <small>pp</small>', sub: '各馆偏离取绝对值后求和；按馆均分反事实 ' + f1(S.rows.reduce(function (a, r) { return a + Math.abs(r.vShare - S.baseShare); }, 0)) + 'pp' },
+      { label: '最大正偏离', value: esc(maxDev.m.shortName) + ' ' + pp(maxDev.dev), sub: '观众量份额高于财政拨款份额 → 相对财政拨款不足' },
+      { label: '最大负偏离', value: esc(minDev.m.shortName) + ' ' + pp(minDev.dev), sub: '观众量份额低于财政拨款份额 → 相对财政拨款富余' }
     ]);
     var cards = [
       card({
-        id: 'm2_dumbbell', title: '补助份额 11.1% ↔ 观众量份额', subtitle: '灰点 = 每馆均等的补助份额；彩点 = 观众量份额；标签为偏离（pp）；' + (S.n === 9 ? '横轴 0—25%' : '横轴随当前范围自适应'), span: 'span-12', meta: { unit: '% / pp', source: 'S01 海报 / S02 实验三', caliber: '偏离 = 观众量份额 − 补助份额', missing: '0%' },
-        rows: function () { return rowsByDev.map(function (r) { return { '博物馆': r.museum, '补助份额(%)': round(r.sShare, 3), '观众量份额(%)': round(r.vShare, 3), '偏离(pp)': round(r.dev, 3), '判定': devLabel(r.dev, S), '单位补助(元/人)': round(r.unitSubsidy, 4), '观众量(万)': r.visitors }; }); },
+        id: 'm2_dumbbell', title: '财政拨款份额 ↔ 观众量份额', subtitle: '灰点 = 实际财政拨款份额；彩点 = 观众量份额；标签为偏离（pp）；横轴随当前范围自适应', span: 'span-12', meta: { unit: '% / pp', source: 'S06/S07 面板', caliber: state.year + ' 年 · 偏离 = 观众量份额 − 财政拨款份额', missing: 'AI 估算 ' + S.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { return rowsByDev.map(function (r) { return { '博物馆': r.museum, '财政拨款份额(%)': round(r.sShare, 3), '观众量份额(%)': round(r.vShare, 3), '偏离(pp)': round(r.dev, 3), '判定': devLabel(r.dev, S), '单位拨款(元/人)': round(r.unitFiscal, 4), '观众量(万)': r.visitors }; }); },
         draw: function (el) { chartBox(el, optDumbbell(rowsByDev, S), 420, chartClick, chartDblClick); }
       }),
       card({
-        id: 'm2_stack', title: '100% 堆叠对比', subtitle: '补助份额每馆均等，观众量份额高度不均；色块 = 博物馆', span: 'span-6', meta: { unit: '%', source: 'S01 海报 / S02 实验三', caliber: '当前筛选范围内份额', missing: '0%' },
-        rows: function () { return rowsByDev.map(function (r) { return { '博物馆': r.museum, '补助份额(%)': round(r.sShare, 3), '观众量份额(%)': round(r.vShare, 3), '偏离(pp)': round(r.dev, 3) }; }); },
+        id: 'm2_stack', title: '100% 堆叠对比', subtitle: '上条 = 实际财政拨款份额，下条 = 观众量份额；色块 = 博物馆', span: 'span-6', meta: { unit: '%', source: 'S06/S07 面板', caliber: state.year + ' 年 · 当前筛选范围内份额', missing: 'AI 估算 ' + S.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { return rowsByDev.map(function (r) { return { '博物馆': r.museum, '财政拨款份额(%)': round(r.sShare, 3), '观众量份额(%)': round(r.vShare, 3), '偏离(pp)': round(r.dev, 3) }; }); },
         draw: function (el) { chartBox(el, optStackedShare(rowsByDev, S), 300, chartClick, chartDblClick, paletteLegend(rowsByDev)); }
       }),
       card({
-        id: 'm2_dev', title: '份额偏离（pp）', subtitle: '正 = 应增补，负 = 可核减；虚线为 ±显著阈值', span: 'span-6', meta: { unit: 'pp', source: 'S01 海报 / S02 实验三', caliber: '阈值 = 基准份额的一半；全量 5.5pp', missing: '0%' },
+        id: 'm2_dev', title: '份额偏离（pp）', subtitle: '正 = 相对拨款不足，负 = 相对拨款富余；虚线为 ±显著阈值', span: 'span-6', meta: { unit: 'pp', source: 'S06/S07 面板', caliber: '显著阈值 ±3pp；持平阈值 ±0.5pp', missing: 'AI 估算 ' + S.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
         rows: function () { return rowsByDev.map(function (r) { return { '博物馆': r.museum, '偏离(pp)': round(r.dev, 3), '判定': devLabel(r.dev, S) }; }); },
         draw: function (el) { chartBox(el, optDevBars(rowsByDev, S), 300, chartClick, chartDblClick); }
       }),
       card({
-        id: 'm2_table', title: '份额偏离明细（点击表头排序）', subtitle: '补助份额按当前范围均分；判定阈值：显著 = 基准份额的一半，持平 = 基准份额的 2%', span: 'span-12', bodyClass: 'is-table', meta: { unit: '% / pp / 元·人⁻¹', source: 'S01 海报 / S02 实验三', caliber: '2024 基准年 · 当前筛选范围', missing: '0%' },
-        rows: function () { return rowsByDev.map(function (r) { return { '博物馆': r.museum, '补助份额(%)': round(r.sShare, 3), '观众量份额(%)': round(r.vShare, 3), '偏离(pp)': round(r.dev, 3), '判定': devLabel(r.dev, S), '单位补助(元/人)': round(r.unitSubsidy, 4), '观众量(万)': r.visitors }; }); },
+        id: 'm2_table', title: '份额偏离明细（点击表头排序）', subtitle: '判定阈值：显著 = |偏离| ≥ 3pp，持平 = |偏离| ≤ 0.5pp', span: 'span-12', bodyClass: 'is-table', meta: { unit: '% / pp / 元·人⁻¹', source: 'S06/S07 面板', caliber: state.year + ' 年财政口径 · 当前筛选范围', missing: 'AI 估算 ' + S.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { return rowsByDev.map(function (r) { return { '博物馆': r.museum, '财政拨款份额(%)': round(r.sShare, 3), '观众量份额(%)': round(r.vShare, 3), '偏离(pp)': round(r.dev, 3), '判定': devLabel(r.dev, S), '单位拨款(元/人)': round(r.unitFiscal, 4), '观众量(万)': r.visitors }; }); },
         draw: function (el) { el.innerHTML = renderTable('m2_table', m2Columns(S), S.rows, { defaultKey: 'dev', defaultDir: 'desc' }); }
       })
     ].join('');
-    var insight = insightBar('每馆补助份额恒为 <b>' + f1(S.baseShare) + '%</b>，但观众量份额从 <b>' + f1(S.rows.reduce(function (a, r) { return Math.min(a, r.vShare); }, 100)) + '%</b> 到 <b>' + f1(S.rows.reduce(function (a, r) { return Math.max(a, r.vShare); }, 0)) + '%</b> 不等；偏离绝对值合计 <b>' + f1(S.absDevSum) + 'pp</b>。|偏离| ≥ ' + f1(sigThreshold(S)) + 'pp 的显著偏离共 <b>' + S.sigCount + ' 馆</b>。');
-    return pageHead('M2 · 份额偏离', '份额偏离', '每馆补助份额均为 1/9，观众量份额却从 3.6% 到 21.8%。偏离 = 观众量份额 − 补助份额，正 = 相对补助不足，负 = 相对补助富余。', scopePill(scope.length)) + kpis + insight + '<div class="grid">' + cards + '</div>';
+    var equalDev = S.rows.reduce(function (a, r) { return a + Math.abs(r.vShare - S.baseShare); }, 0);
+    var closer = S.absDevSum <= equalDev;
+    var insightText = '实际财政拨款份额与观众量份额的偏离绝对值合计 <b>' + f1(S.absDevSum) + 'pp</b>；|偏离| ≥ ' + f1(sigThreshold(S)) + 'pp 的显著偏离共 <b>' + S.sigCount + ' 馆</b>。按馆均分反事实的偏离绝对值合计为 <b>' + f1(equalDev) + 'pp</b>';
+    if (closer) insightText += '——实际分配比简单均分更接近观众量份额。';
+    else insightText += '——当前全量口径的实际偏离反而大于简单均分（主要受 2025 年一次性资金与 AI 估算影响），不宜据此直接下结论；建议切换到 6 家可比馆或仅看实测+原有推算。';
+    var insight = insightBar(insightText);
+    return pageHead('M2 · 份额偏离', '份额偏离', '实际财政拨款份额与观众量份额相差多少？正 = 相对拨款不足，负 = 相对拨款富余；并与“按馆均分”反事实比较。', scopePill(S.n)) + kpis + scopeWarning(S) + insight + '<div class="grid">' + cards + '</div>';
   }
 
   // ---------- M3 ----------
-  function m3Columns() {
+  function m3Columns(year) {
+    var prev = year - 1;
     return [
       { key: 'museum', label: '博物馆', sort: function (r) { return r.museum; }, render: function (r) { return '<button type="button" class="museum-link" data-action="detail" data-id="' + r.m.id + '">' + esc(r.m.museum) + '</button>'; } },
       { key: 'region', label: '区域', sort: function (r) { return r.region; }, render: function (r) { return '<span class="tag region-' + r.m.regionKey + '">' + r.region + '</span>'; } },
-      { key: 'tierLabel', label: '分担档次', sort: function (r) { return r.tierLabel; }, render: function (r) { return esc(r.tierLabel); } },
-      { key: 'centralWan', label: '中央（万元）', align: 'right', sort: function (r) { return r.centralWan; }, render: function (r) { return f0(r.centralWan); } },
-      { key: 'localWan', label: '地方（万元）', align: 'right', sort: function (r) { return r.localWan; }, render: function (r) { return f0(r.localWan); } },
-      { key: 'subsidyWan', label: '合计（万元）', align: 'right', sort: function (r) { return r.subsidyWan; }, render: function (r) { return f0(r.subsidyWan); } },
-      { key: 'centralShare', label: '中央占比', align: 'right', sort: function (r) { return r.centralWan / r.subsidyWan; }, render: function (r) { return f0(r.centralWan / r.subsidyWan * 100) + '%'; } },
-      { key: 'centralUnitCost', label: '中央单位成本（元/人）', align: 'right', sort: function (r) { return r.centralUnitCost; }, render: function (r) { return '<b>' + f2(r.centralUnitCost) + '</b>'; } },
-      { key: 'visitors', label: '观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } }
+      { key: 'categoryLabel', label: '馆类', sort: function (r) { return r.categoryLabel; }, render: function (r) { return esc(r.categoryLabel); } },
+      { key: 'fPrev', label: prev + '（万元）', align: 'right', sort: function (r) { return r.fPrev; }, render: function (r) { return f0(r.fPrev); } },
+      { key: 'fCur', label: year + '（万元）', align: 'right', sort: function (r) { return r.fCur; }, render: function (r) { return f0(r.fCur); } },
+      { key: 'delta', label: '增减（万元）', align: 'right', sort: function (r) { return r.delta; }, render: function (r) { return '<span class="delta-num" style="color:' + SIM_COLORS[r.delta >= 0 ? 'gain' : 'loss'] + '">' + signedMg(r.delta, 1) + '</span>'; } },
+      { key: 'deltaPct', label: '增减率', align: 'right', sort: function (r) { return r.deltaPct; }, render: function (r) { return signedPct(r.deltaPct, 1); } },
+      { key: 'curNature', label: year + ' 性质', sort: function (r) { return r.curNature; }, render: function (r) { return natureTag(r.curNature); } },
+      { key: 'oneTime', label: '一次性', sort: function (r) { return r.oneTime ? 1 : 0; }, render: function (r) { return r.oneTime ? oneTimeTag(r.m) : '<span class="muted-line">—</span>'; } },
+      { key: 'unitFiscal', label: '单位拨款（元/人）', align: 'right', sort: function (r) { return r.unitFiscal; }, render: function (r) { return f2(r.unitFiscal); } },
+      { key: 'visitors', label: year + ' 观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } }
     ];
   }
   function pageM3(scope) {
     var S = computeScope(scope, 1);
-    if (!S) return pageHead('M3 · 分担结构', '分担结构', '', scopePill(0)) + emptyState();
-    var cards = [
-      card({
-        id: 'm3_stack', title: '中央 + 地方：每馆 500 万元', subtitle: '分档只改变中央/地方出资比例，每馆到馆额恒为 500 万元', span: 'span-6', meta: { unit: '万元', source: 'S01 海报', caliber: '西部 400/100 · 中部 300/200 · 东部 250/250', missing: '0%' },
-        rows: function () { return sortedRows(S.rows, 'centralUnitCost', 'desc').map(function (r) { return { '博物馆': r.museum, '区域': r.region, '分担档次': r.tierLabel, '中央(万)': r.centralWan, '地方(万)': r.localWan, '合计(万)': r.subsidyWan }; }); },
-        draw: function (el) { chartBox(el, optM3Stack(S.rows), 360, chartClick, chartDblClick); }
-      }),
-      card({
-        id: 'm3_lollipop', title: '中央资金单位观众成本', subtitle: '中央资金 ÷ 2024 观众量；全量区间 0.81—4.91 元/人', span: 'span-6', meta: { unit: '元/人', source: 'S01 海报 / S02 实验三', caliber: '中央资金 ÷ 2024 观众量', missing: '0%' },
-        rows: function () { return sortedRows(S.rows, 'centralUnitCost', 'desc').map(function (r) { return { '博物馆': r.museum, '中央资金(万)': r.centralWan, '观众量(万)': r.visitors, '中央单位成本(元/人)': round(r.centralUnitCost, 4) }; }); },
-        draw: function (el) { chartBox(el, optLollipop(S.rows), 360, chartClick, chartDblClick); }
-      }),
-      '<section class="card span-12 conclusion-card"><div class="card-body"><div class="conclusion-head"><span class="h2-badge">H2</span><div><h3>分档分担不改变 500 万元总额，因此不缓解错配</h3><p>西部 400+100、中部 300+200、东部 250+250：无论中央与地方怎么分，每馆到馆额都是 500 万元。观众量错配由“按馆均分”的定额规则造成，不是由中央/地方分担比例造成。</p></div></div>' +
-        '<div class="tier-strip">' + ['west80', 'central60', 'east50'].map(function (key) {
-          var tierList = M.filter(function (m) { return m.tierKey === key; });
-          var regionKey = tierList[0].regionKey;
-          var c = sum(tierList, function (m) { return m.centralWan; });
-          var l = sum(tierList, function (m) { return m.localWan; });
-          var v = sum(tierList, function (m) { return m.visitors; });
-          return '<div class="tier-box" style="border-left-color:' + REGION_META[regionKey].color + '"><div class="tier-name">' + REGION_META[regionKey].label + ' · ' + (key === 'west80' ? '80% / 20%' : key === 'central60' ? '60% / 40%' : '50% / 50%') + '</div><div class="tier-nums"><span>中央 <b>' + f0(c) + '</b> 万</span><span>地方 <b>' + f0(l) + '</b> 万</span></div><div class="tier-sub">' + tierList.length + ' 馆 · 观众量 ' + f1(v) + ' 万 · 中央单位成本 ' + f2(c / v) + ' 元/人</div></div>';
-        }).join('') + '</div>' +
-        '<div class="conclusion-note">全量 9 馆中央资金合计 <b>' + f0(sum(M, function (m) { return m.centralWan; })) + ' 万元</b>（占 ' + f1(META.centralSharePct) + '%），地方资金合计 <b>' + f0(sum(M, function (m) { return m.localWan; })) + ' 万元</b>。分档结果只影响出资结构，不改变每馆 500 万元的到馆额；以分档替代按观众量分配，无法缩小单位补助差距。</div></div></section>',
-      card({
-        id: 'm3_table', title: '分担结构明细（点击表头排序）', subtitle: '每馆合计恒为 500 万元；中央占比：西部 80% · 中部 60% · 东部 50%', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万元 / 元·人⁻¹', source: 'S01 海报', caliber: '2024 基准年 · 当前筛选范围', missing: '0%' },
-        rows: function () { return sortedRows(S.rows, 'centralUnitCost', 'desc').map(function (r) { return { '博物馆': r.museum, '区域': r.region, '分担档次': r.tierLabel, '中央(万)': r.centralWan, '地方(万)': r.localWan, '合计(万)': r.subsidyWan, '中央占比(%)': round(r.centralWan / r.subsidyWan * 100, 1), '中央单位成本(元/人)': round(r.centralUnitCost, 4), '观众量(万)': r.visitors }; }); },
-        draw: function (el) { el.innerHTML = renderTable('m3_table', m3Columns(), S.rows, { defaultKey: 'centralUnitCost', defaultDir: 'desc' }); }
-      })
-    ].join('');
-    var insight = insightBar('每馆 500 万元总额不变；分档只改变<b>中央与地方的出资结构</b>，不会改变由定额拨付造成的单位观众补助错配。当前范围中央资金 ' + f0(S.centralTotal) + ' 万元（' + f1(S.centralTotal / S.totalSub * 100) + '%），地方资金 ' + f0(S.localTotal) + ' 万元。');
-    return pageHead('M3 · 分担结构', '分担结构', '中央与地方怎么分？分档是否缓解错配？答案是否定的：分档不改变每馆 500 万元总额。', scopePill(scope.length)) + insight + '<div class="grid">' + cards + '</div>';
+    if (!S) return pageHead('M3 · 年度变化', '年度变化', '', scopePill(0)) + emptyState();
+    var year = state.year, prevYear = year - 1;
+    var rows = fiscalChangeRows(S.rows, year);
+    var totalCur = sum(rows, function (r) { return r.fCur; });
+    var totalPrev = sum(rows, function (r) { return r.fPrev; });
+    var totalTwoBack = sum(rows, function (r) { return fiscalOfYear(r.m, year - 2) || 0; });
+    var delta = totalCur - totalPrev;
+    var pct = totalPrev ? (totalCur / totalPrev - 1) * 100 : 0;
+    var pctTwoBack = totalTwoBack ? (totalCur / totalTwoBack - 1) * 100 : 0;
+    var topGain = rows.reduce(function (a, b) { return b.delta > a.delta ? b : a; });
+    var topLoss = rows.reduce(function (a, b) { return b.delta < a.delta ? b : a; });
+    var nonFinal = rows.filter(function (r) { return r.curNature !== '实测'; }).length;
+    var aiCount = rows.filter(function (r) { return r.curNature === 'AI估算'; }).length;
+    var otCount = rows.filter(function (r) { return r.oneTime; }).length;
+    var trendYears = [];
+    for (var ty = Math.max(2019, year - 3); ty <= year; ty++) trendYears.push(ty);
+    var comp = yearMuseums(2025).filter(function (m) { return m.comparable6; });
+    var compRows = comp.map(function (m) { return { m: m }; });
+    var compChange = fiscalChangeRows(compRows, 2025);
+    var compTopGain = compChange.reduce(function (a, b) { return b.delta > a.delta ? b : a; });
+    var compTopLoss = compChange.reduce(function (a, b) { return b.delta < a.delta ? b : a; });
+    var compYoy2023 = (META.comparable6Fiscal['2025'] / META.comparable6Fiscal['2023'] - 1) * 100;
+    var compYoy2022 = (META.comparable6Fiscal['2025'] / META.comparable6Fiscal['2022'] - 1) * 100;
+    var showComp = !(state.category === 'comparable6' && year === 2025);
+
+    var kpis = kpiGrid([
+      { label: year + ' 财政拨款合计', value: f0(totalCur) + ' <small>万元</small>', sub: S.n + ' 馆 · 当前范围' },
+      { label: prevYear + ' → ' + year, value: signedMg(delta, 1) + ' <small>万元</small>', sub: signedPct(pct, 1) + ' · ' + prevYear + ' 年 ' + f0(totalPrev) + ' 万元' },
+      { label: (year - 2) + ' → ' + year, value: signedPct(pctTwoBack, 1), sub: (year - 2) + ' 年 ' + f0(totalTwoBack) + ' 万元' },
+      { label: year + ' 非实测值', value: nonFinal + ' <small>馆</small>', sub: 'AI 估算 ' + aiCount + ' 馆 / 原有推算 ' + (nonFinal - aiCount) + ' 馆；其余实测' }
+    ]);
+
+    var cards = [];
+    if (showComp) {
+      cards.push(card({
+        id: 'm3_comparable', title: '6 家可比馆财政趋势（2022—2025）', subtitle: '陕历博、山西、山东、四川、宁夏、孔子；2022—2025 财政无 AI、无一次性；2025 年较 2023 年 ' + signedPct(compYoy2023, 1), span: 'span-12', meta: { unit: '万元', source: 'S06/S07 面板', caliber: '6 家可比馆 2022—2025 财政合计', missing: '0%（6 馆均无 AI / 一次性）' },
+        rows: function () { return [2022, 2023, 2024, 2025].map(function (y) { return { '年份': y, '6 家可比馆财政合计(万)': META.comparable6Fiscal[String(y)], '同比(%)': META.comparable6FiscalYoy[String(y)] == null ? null : round(META.comparable6FiscalYoy[String(y)], 2) }; }); },
+        draw: function (el) { chartBox(el, optFiscalTrend(compRows, [2022, 2023, 2024, 2025]), 360); }
+      }));
+    }
+    cards.push(card({
+      id: 'm3_change', title: prevYear + ' → ' + year + ' 财政拨款变化', subtitle: '当前范围 ' + rows.length + ' 馆；正值 = 增加，负值 = 减少；按增减额排序；† = 含一次性资金', span: 'span-6', meta: { unit: '万元', source: 'S06/S07 面板', caliber: year + ' − ' + prevYear + '；一般公共预算财政拨款收入', missing: 'AI ' + aiCount + ' 馆 / 一次性 ' + otCount + ' 馆' },
+      rows: function () { return sortedRows(rows, 'delta', 'desc').map(function (r) { return { '博物馆': r.museum, [prevYear + '(万)']: r.fPrev, [year + '(万)']: r.fCur, '增减(万)': round(r.delta, 2), '增减率(%)': round(r.deltaPct, 2), '本年度性质': r.curNature, '上年度性质': r.prevNature, '一次性': r.oneTime ? '是' : '' }; }); },
+      draw: function (el) { chartBox(el, optFiscalChange(rows), 360, chartClick, chartDblClick); }
+    }));
+    cards.push(card({
+      id: 'm3_trend', title: '当前范围年度合计（' + trendYears[0] + '—' + trendYears[trendYears.length - 1] + '）', subtitle: '当前范围 ' + S.n + ' 馆；橙色柱 = 该年含 AI 估算或一次性资金；仅用于同口径时间比较', span: 'span-6', meta: { unit: '万元', source: 'S06/S07 面板', caliber: '当前范围 ' + trendYears[0] + '—' + trendYears[trendYears.length - 1] + ' 财政合计', missing: 'AI ' + aiCount + ' 馆 / 一次性 ' + otCount + ' 馆（当前年）' },
+      rows: function () { return fiscalTrendTotals(rows, trendYears).map(function (y) { return { '年份': y.year, '财政拨款合计(万)': round(y.total, 2), 'AI估算馆数': y.aiCount, '一次性馆数': y.oneTimeCount }; }); },
+      draw: function (el) { chartBox(el, optFiscalTrend(rows, trendYears), 360); }
+    }));
+    cards.push('<section class="card span-12 conclusion-card"><div class="card-body"><div class="conclusion-head"><span class="h2-badge">H2</span><div><h3>6 家可比馆：2023 低点后连续回升，2025 年回到 2022 年水平</h3><p>2022 年 ' + f0(META.comparable6Fiscal['2022']) + ' 万元 → 2023 年 ' + f0(META.comparable6Fiscal['2023']) + ' 万元 → 2024 年 ' + f0(META.comparable6Fiscal['2024']) + ' 万元 → 2025 年 ' + f0(META.comparable6Fiscal['2025']) + ' 万元；2025 年较 2023 年 ' + signedPct(compYoy2023, 1) + '，较 2022 年 ' + signedPct(compYoy2022, 1) + '；2024→2025 ' + signedPct(META.comparable6FiscalYoy['2025'], 1) + '。</p></div></div>' +
+      '<div class="conclusion-note">6 家可比馆（陕历博、山西、山东、四川、宁夏、孔子）2022—2025 年财政无 AI、无一次性，是本表唯一可作趋势读数的口径；全量 11 馆 2025 年含河南、甘肃、内蒙古一次性资金与 AI 估算，不宜直接比较。2025 年 6 家可比馆中最大增量 <b>' + esc(compTopGain.museum) + ' ' + signedMg(compTopGain.delta, 1) + ' 万元</b>，最大减量 <b>' + esc(compTopLoss.museum) + ' ' + signedMg(compTopLoss.delta, 1) + ' 万元</b>。</div></div></section>');
+    cards.push(card({
+      id: 'm3_table', title: '年度变化明细（点击表头排序）', subtitle: prevYear + '、' + year + ' 年一般公共预算财政拨款收入；性质列标注实测/原有推算/AI估算', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万元 / % / 元·人⁻¹', source: 'S06/S07 面板', caliber: prevYear + '—' + year + ' 同口径 · 当前筛选范围', missing: 'AI ' + aiCount + ' 馆 / 一次性 ' + otCount + ' 馆' },
+      rows: function () { return sortedRows(rows, 'delta', 'desc').map(function (r) { return { '博物馆': r.museum, '区域': r.region, [prevYear + '(万)']: r.fPrev, [year + '(万)']: r.fCur, '增减(万)': round(r.delta, 2), '增减率(%)': round(r.deltaPct, 2), '本年度性质': r.curNature, '一次性': r.oneTime ? '是' : '', '单位拨款(元/人)': round(r.unitFiscal, 2), '观众量(万)': r.visitors }; }); },
+      draw: function (el) { el.innerHTML = renderTable('m3_table', m3Columns(year), rows, { defaultKey: 'delta', defaultDir: 'desc' }); }
+    }));
+
+    var insightText = '当前范围 ' + S.n + ' 馆：' + prevYear + ' 年 ' + f0(totalPrev) + ' 万元 → ' + year + ' 年 ' + f0(totalCur) + ' 万元（' + signedPct(pct, 1) + '）；两年累计 ' + signedPct(pctTwoBack, 1) + '。当前范围含 AI 估算 ' + aiCount + ' 馆、一次性资金 ' + otCount + ' 馆，全量口径不宜直接做趋势结论。6 家可比馆 2025 年较 2023 年 ' + signedPct(compYoy2023, 1) + '。';
+    if (state.category !== 'comparable6') insightText += '<div class="insight-actions"><button class="btn ghost small" type="button" data-action="category" data-value="comparable6">切换到 6 家可比馆</button></div>';
+    var insight = insightBar(insightText);
+    return pageHead('M3 · 年度变化（' + year + '）', '年度变化', year + ' 年全量 ' + S.n + ' 馆年度变化；6 家可比馆是唯一无 AI、无一次性的趋势口径。', scopePill(S.n)) + kpis + scopeWarning(S) + insight + '<div class="grid">' + cards.join('') + '</div>';
   }
 
   // ---------- M4 ----------
   function emptySim(msg, hint) {
-    return '<div class="empty-state small"><div class="empty-icon">' + ICON.filter + '</div><p>' + (msg || 'w = 0：维持现行 500 万元定额，各馆增减均为 0。') + '</p><span class="empty-hint">' + (hint || '拖动上方滑杆，模拟按观众量重分配。') + '</span></div>';
+    return '<div class="empty-state small"><div class="empty-icon">' + ICON.filter + '</div><p>' + (msg || 'w = 0：维持现行财政拨款，各馆增减均为 0。') + '</p><span class="empty-hint">' + (hint || '拖动上方滑杆，模拟按观众量重分配。') + '</span></div>';
   }
   function m4Columns() {
     return [
       { key: 'museum', label: '博物馆', sort: function (r) { return r.museum; }, render: function (r) { return '<button type="button" class="museum-link" data-action="detail" data-id="' + r.m.id + '">' + esc(r.museum) + '</button>'; } },
       { key: 'vShare', label: '观众量份额', align: 'right', sort: function (r) { return r.vShare; }, render: function (r) { return f1(r.vShare) + '%'; } },
-      { key: 'subsidyWan', label: '原补助（万元）', align: 'right', sort: function (r) { return r.subsidyWan; }, render: function (r) { return f0(r.subsidyWan); } },
-      { key: 'newSub', label: '模拟补助（万元）', align: 'right', sort: function (r) { return r.newSub; }, render: function (r) { return f1(r.newSub); } },
+      { key: 'fiscalWan', label: '原拨款（万元）', align: 'right', sort: function (r) { return r.fiscalWan; }, render: function (r) { return f0(r.fiscalWan); } },
+      { key: 'newSub', label: '模拟拨款（万元）', align: 'right', sort: function (r) { return r.newSub; }, render: function (r) { return f1(r.newSub); } },
       { key: 'delta', label: '增减（万元）', align: 'right', sort: function (r) { return r.delta; }, render: function (r) { return '<span class="delta-num" style="color:' + SIM_COLORS[simKind(r.delta)] + '">' + signedMg(r.delta, 1) + '</span>'; } },
       { key: 'deltaPct', label: '增减率', align: 'right', sort: function (r) { return r.deltaPct; }, render: function (r) { return signedPct(r.deltaPct, 1); } },
+      { key: 'nature', label: '数据性质', sort: function (r) { return r.m.hasAI ? 2 : (r.m.hasOriginal ? 1 : 0); }, render: function (r) { return natureCombinedTag(r.m) + (r.m.oneTime ? ' ' + oneTimeTag(r.m) : ''); } },
       { key: 'kind', label: '判定', sort: function (r) { return simLabel(r.delta); }, render: function (r) { return simBadge(r.delta); } }
     ];
   }
@@ -1882,9 +2150,9 @@
     var maxLoss = S.rows.reduce(function (a, b) { return b.delta < a.delta ? b : a; });
     var gainShow = maxGain.delta > 0.05, lossShow = maxLoss.delta < -0.05;
     host.innerHTML = kpiGrid([
-      { label: '模拟补助总额', value: f0(S.totalSub) + ' <small>万元</small>', sub: '恒等于现行总额，仅为馆间再分配 · w = ' + state.w.toFixed(2) },
-      { label: '最大增补', value: gainShow ? esc(maxGain.m.shortName) + ' ' + signedMg(maxGain.delta, 1) + ' <small>万元</small>' : '—', sub: gainShow ? signedPct(maxGain.deltaPct, 1) + ' · 观众量份额 ' + f1(maxGain.vShare) + '%' : 'w = 0：维持 500 万元定额' },
-      { label: '最大核减', value: lossShow ? esc(maxLoss.m.shortName) + ' ' + signedMg(maxLoss.delta, 1) + ' <small>万元</small>' : '—', sub: lossShow ? signedPct(maxLoss.deltaPct, 1) + ' · 观众量份额 ' + f1(maxLoss.vShare) + '%' : 'w = 0：维持 500 万元定额' },
+      { label: '模拟财政拨款总额', value: f0(S.totalFiscal) + ' <small>万元</small>', sub: state.year + ' 年 · 恒等于现行总额，仅为馆间再分配 · w = ' + state.w.toFixed(2) },
+      { label: '最大增补', value: gainShow ? esc(maxGain.m.shortName) + ' ' + signedMg(maxGain.delta, 1) + ' <small>万元</small>' : '—', sub: gainShow ? signedPct(maxGain.deltaPct, 1) + ' · 观众量份额 ' + f1(maxGain.vShare) + '%' : 'w = 0：维持现行财政拨款' },
+      { label: '最大核减', value: lossShow ? esc(maxLoss.m.shortName) + ' ' + signedMg(maxLoss.delta, 1) + ' <small>万元</small>' : '—', sub: lossShow ? signedPct(maxLoss.deltaPct, 1) + ' · 观众量份额 ' + f1(maxLoss.vShare) + '%' : 'w = 0：维持现行财政拨款' },
       { label: '格局', value: S.gainCount + ' 增 · ' + S.lossCount + ' 减 · ' + S.simFlatCount + ' 平', sub: '|Δ| < 10 万元记为基本持平；各馆增减合计恒为 0' }
     ]);
   }
@@ -1907,32 +2175,35 @@
   function pageM4(scope) {
     var S0 = computeScope(scope, state.w);
     if (!S0) return pageHead('M4 · 重分配模拟', '重分配模拟', '', scopePill(0)) + emptyState();
-    var simPanel = '<section class="card sim-panel span-12"><div class="sim-head"><div><h3>重分配强度 w</h3><p>新补助<sub>i</sub>(w) = 500 万 × (1 − w) + 补助总额 × w × 观众量份额<sub>i</sub></p></div><div class="sim-value"><span id="wReadout">' + state.w.toFixed(2) + '</span><small>w</small></div></div>' +
-      '<div class="sim-controls"><span class="sim-end">0 · 维持 500 万元定额</span><input type="range" id="wSlider" min="0" max="1" step="0.01" value="' + state.w + '" aria-label="重分配强度 w"><span class="sim-end">1 · 完全按观众量</span></div>' +
+    var S1 = computeScope(scope, 1);
+    var gainRow = S1.rows.reduce(function (a, b) { return b.delta > a.delta ? b : a; });
+    var lossRow = S1.rows.reduce(function (a, b) { return b.delta < a.delta ? b : a; });
+    var simPanel = '<section class="card sim-panel span-12"><div class="sim-head"><div><h3>重分配强度 w</h3><p>新拨款<sub>i</sub>(w) = 现行拨款<sub>i</sub> × (1 − w) + 财政拨款总额 × w × 观众量份额<sub>i</sub></p></div><div class="sim-value"><span id="wReadout">' + state.w.toFixed(2) + '</span><small>w</small></div></div>' +
+      '<div class="sim-controls"><span class="sim-end">0 · 维持现行财政拨款</span><input type="range" id="wSlider" min="0" max="1" step="0.01" value="' + state.w + '" aria-label="重分配强度 w"><span class="sim-end">1 · 完全按观众量</span></div>' +
       '<div class="sim-presets"><button type="button" class="chip-btn" data-action="w-preset" data-w="0">w = 0 · 维持现状</button><button type="button" class="chip-btn" data-action="w-preset" data-w="0.5">w = 0.5</button><button type="button" class="chip-btn" data-action="w-preset" data-w="1">w = 1 · 完全重分配</button><span class="sim-note">滑杆与 w 写入 URL，刷新可复现</span></div>' +
-      '<div class="sim-footnote">全量 9 馆口径下，w = 1：陕西 +480.3 万（+96.1%）、青海 −338.8 万（−67.8%），4 增 4 减 1 平。当前筛选范围 ' + S0.n + ' 馆，补助总额 ' + f0(S0.totalSub) + ' 万元。</div></section>';
+      '<div class="sim-footnote">' + state.year + ' 年当前范围 ' + S0.n + ' 馆，w = 1：' + esc(gainRow.m.shortName) + ' ' + signedMg(gainRow.delta, 1) + ' 万（' + signedPct(gainRow.deltaPct, 1) + '）、' + esc(lossRow.m.shortName) + ' ' + signedMg(lossRow.delta, 1) + ' 万（' + signedPct(lossRow.deltaPct, 1) + '），' + S1.gainCount + ' 增 ' + S1.lossCount + ' 减。财政拨款总额 ' + f0(S0.totalFiscal) + ' 万元。</div></section>';
     var cards = [
       card({
-        id: 'm4_delta', title: '模拟增减（万元）', subtitle: '正值 = 模拟后多得，负值 = 模拟后少得；各馆增减合计恒为 0', span: 'span-6', meta: { unit: '万元', source: 'S01 基准 + 规则模拟', caliber: '新补助 = 500×(1−w) + 补助总额×w×观众份额', missing: '0%' },
-        rows: function () { var S = computeScope(getScope(), state.w); return sortedRows(S.rows, 'delta', 'desc').map(function (r) { return { '博物馆': r.museum, '原补助(万)': r.subsidyWan, '模拟补助(万)': round(r.newSub, 2), '增减(万)': round(r.delta, 2), '增减率(%)': round(r.deltaPct, 2), '判定': simLabel(r.delta) }; }); },
+        id: 'm4_delta', title: '模拟增减（万元）', subtitle: '正值 = 模拟后多得，负值 = 模拟后少得；各馆增减合计恒为 0', span: 'span-6', meta: { unit: '万元', source: 'S06/S07 面板 + 规则模拟', caliber: state.year + ' 年 · 新拨款 = 现行拨款×(1−w) + 财政拨款总额×w×观众份额', missing: 'AI 估算 ' + S0.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S0.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { var S = computeScope(getScope(), state.w); return sortedRows(S.rows, 'delta', 'desc').map(function (r) { return { '博物馆': r.museum, '原拨款(万)': r.fiscalWan, '模拟拨款(万)': round(r.newSub, 2), '增减(万)': round(r.delta, 2), '增减率(%)': round(r.deltaPct, 2), '判定': simLabel(r.delta) }; }); },
         draw: function (el) { if (state.w <= 0.0001) { el.innerHTML = emptySim(); return; } var S = computeScope(getScope(), state.w); chartBox(el, optDelta(S.rows, S), 360, chartClick, chartDblClick); }
       }),
       card({
-        id: 'm4_rank', title: '模拟后补助排名', subtitle: '每馆模拟补助；虚线为现行 500 万元/馆；单击联动，双击进馆详情', span: 'span-6', meta: { unit: '万元', source: 'S01 基准 + 规则模拟', caliber: '按 w 重算补助并按模拟补助排序', missing: '0%' },
-        rows: function () { var S = computeScope(getScope(), state.w); return sortedRows(S.rows, 'newSub', 'desc').map(function (r) { return { '博物馆': r.museum, '模拟补助(万)': round(r.newSub, 2), '原补助(万)': r.subsidyWan, '增减(万)': round(r.delta, 2), '模拟排名': r.rankNew }; }); },
-        draw: function (el) { if (state.w <= 0.0001) { el.innerHTML = emptySim('w = 0 时模拟补助 = 现行 500 万元/馆。', '拖动滑杆或点击上方预设值开始模拟。'); return; } var S = computeScope(getScope(), state.w); chartBox(el, optSimRank(S.rows, S), 360, chartClick, chartDblClick); }
+        id: 'm4_rank', title: '模拟后财政拨款排名', subtitle: '每馆模拟拨款；虚线为当前范围财政拨款均值；单击联动，双击进馆详情', span: 'span-6', meta: { unit: '万元', source: 'S06/S07 面板 + 规则模拟', caliber: '按 w 重算财政拨款并按模拟拨款排序', missing: 'AI 估算 ' + S0.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S0.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { var S = computeScope(getScope(), state.w); return sortedRows(S.rows, 'newSub', 'desc').map(function (r) { return { '博物馆': r.museum, '模拟拨款(万)': round(r.newSub, 2), '原拨款(万)': r.fiscalWan, '增减(万)': round(r.delta, 2), '模拟排名': r.rankNew }; }); },
+        draw: function (el) { if (state.w <= 0.0001) { el.innerHTML = emptySim('w = 0 时模拟拨款 = 现行财政拨款。', '拖动滑杆或点击上方预设值开始模拟。'); return; } var S = computeScope(getScope(), state.w); chartBox(el, optSimRank(S.rows, S), 360, chartClick, chartDblClick); }
       }),
       card({
-        id: 'm4_table', title: '重分配明细（点击表头排序）', subtitle: '原补助每馆 500 万元；模拟补助合计恒等于补助总额；点击馆名进详情', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万元 / % / 万分比', source: 'S01 基准 + 规则模拟', caliber: 'w 滑杆值入 URL；合计恒为补助总额', missing: '0%' },
-        rows: function () { var S = computeScope(getScope(), state.w); return sortedRows(S.rows, 'delta', 'desc').map(function (r) { return { '博物馆': r.museum, '观众量份额(%)': round(r.vShare, 3), '原补助(万)': r.subsidyWan, '模拟补助(万)': round(r.newSub, 2), '增减(万)': round(r.delta, 2), '增减率(%)': round(r.deltaPct, 2), '判定': simLabel(r.delta) }; }); },
+        id: 'm4_table', title: '重分配明细（点击表头排序）', subtitle: '模拟拨款合计恒等于财政拨款总额；点击馆名进详情', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万元 / % / 万分比', source: 'S06/S07 面板 + 规则模拟', caliber: state.year + ' 年 · w 滑杆值入 URL；合计恒为财政拨款总额', missing: 'AI 估算 ' + S0.rows.filter(function (r) { return r.m.hasAI; }).length + ' 馆年 / 一次性 ' + S0.rows.filter(function (r) { return r.m.oneTime; }).length + ' 馆' },
+        rows: function () { var S = computeScope(getScope(), state.w); return sortedRows(S.rows, 'delta', 'desc').map(function (r) { return { '博物馆': r.museum, '观众量份额(%)': round(r.vShare, 3), '原拨款(万)': r.fiscalWan, '模拟拨款(万)': round(r.newSub, 2), '增减(万)': round(r.delta, 2), '增减率(%)': round(r.deltaPct, 2), '判定': simLabel(r.delta) }; }); },
         draw: function (el) {
           var S = computeScope(getScope(), state.w);
-          var total = '<tr class="total-row"><td>合计</td><td class="num">100.0%</td><td class="num">' + f0(S.totalSub) + '</td><td class="num">' + f0(S.totalSub) + '</td><td class="num">0.0</td><td class="num">0.0%</td><td>—</td></tr>';
+          var total = '<tr class="total-row"><td>合计</td><td class="num">100.0%</td><td class="num">' + f0(S.totalFiscal) + '</td><td class="num">' + f0(S.totalFiscal) + '</td><td class="num">0.0</td><td class="num">0.0%</td><td>—</td></tr>';
           el.innerHTML = renderTable('m4_table', m4Columns(), S.rows, { defaultKey: 'delta', defaultDir: 'desc', totalHTML: total });
         }
       })
     ].join('');
-    return pageHead('M4 · 重分配模拟', '重分配模拟', '拖动 w，从 0（维持 500 万元定额）到 1（完全按观众量）连续模拟，观察各馆增减与排名。', scopePill(scope.length)) + simPanel + '<div id="simKpis"></div><div class="grid">' + cards + '</div>';
+    return pageHead('M4 · 重分配模拟（' + state.year + '）', '重分配模拟', '拖动 w，从 0（维持现行财政拨款）到 1（完全按观众量）连续模拟，观察各馆增减与排名。', scopePill(S0.n)) + simPanel + '<div id="simKpis"></div>' + scopeWarning(S0) + '<div class="grid">' + cards + '</div>';
   }
   function bindWSlider() {
     var slider = document.getElementById('wSlider');
@@ -1953,19 +2224,19 @@
     }
     return '<div class="pal-legend import-legend">' +
       item('平台·西部', '#2563eb') + item('平台·中部', '#14b8a6') + item('平台·东部', '#f59e0b') +
-      item('导入·提供补助', IMPORT_COLOR) + item('导入·按500万估算', '#fff', IMPORT_COLOR) +
+      item('导入·提供财政拨款', IMPORT_COLOR) +
       '</div>';
   }
   function importTooltipHTML(r) {
     if (!r) return '';
     var html = '<div style="font-weight:600;margin-bottom:4px;font-size:13px">' + esc(r.name) + '<span style="color:#9a9a9a;font-weight:400"> · ' + esc(r.province) + '</span></div>';
-    html += tooltipRow('来源', r.source === 'platform' ? '平台 9 馆' : '用户导入');
+    html += tooltipRow('来源', r.source === 'platform' ? '平台 ' + platformYearStats().n + ' 馆' : '用户导入');
     html += tooltipRow('年份', r.year);
     html += tooltipRow('观众量', f1(r.visitors) + ' 万人次');
-    html += tooltipRow('补助金额', f1(r.subsidy) + ' 万元');
-    html += tooltipRow('单位补助', f2(r.unitSubsidy) + ' 元/人');
-    html += tooltipRow('较平台均值', signedPct((r.unitSubsidy / META.meanUnitSubsidy - 1) * 100, 1));
-    html += tooltipRow('补助依据', importOriginLabel(r.origin));
+    html += tooltipRow('财政拨款', f1(r.subsidy) + ' 万元');
+    html += tooltipRow('单位拨款', f2(r.unitFiscal) + ' 元/人');
+    html += tooltipRow('较平台均值', signedPct((r.unitFiscal / platformYearStats().meanUnit - 1) * 100, 1));
+    html += tooltipRow('拨款依据', importOriginLabel(r.origin));
     if (r.source === 'platform' && r.mid) html += ttLink(r.mid);
     return html;
   }
@@ -1973,50 +2244,35 @@
     var rowMap = {};
     allRows.forEach(function (r) { rowMap[r.rowKey] = r; });
     var platformRows = allRows.filter(function (r) { return r.source === 'platform'; });
-    var givenRows = allRows.filter(function (r) { return r.source === 'import' && r.origin !== 'estimate'; });
-    var estRows = allRows.filter(function (r) { return r.source === 'import' && r.origin === 'estimate'; });
+    var givenRows = allRows.filter(function (r) { return r.source === 'import'; });
     var maxV = Math.max.apply(null, allRows.map(function (r) { return r.visitors; }).concat([1]));
-    var maxU = Math.max.apply(null, allRows.map(function (r) { return r.unitSubsidy; }).concat([1]));
+    var maxU = Math.max.apply(null, allRows.map(function (r) { return r.unitFiscal; }).concat([1]));
     var series = [];
     series.push({
-      type: 'scatter', name: '平台 9 馆', z: 3, symbol: 'circle', symbolSize: 13, itemStyle: { color: '#64748b' },
+      type: 'scatter', name: '平台 ' + platformYearStats().n + ' 馆', z: 3, symbol: 'circle', symbolSize: 13, itemStyle: { color: '#64748b' },
       labelLayout: { hideOverlap: true },
       data: platformRows.map(function (r, i) {
         return {
-          value: [r.visitors, round(r.unitSubsidy, 4)], rowId: r.rowKey, mid: r.mid, name: r.shortName,
+          value: [r.visitors, round(r.unitFiscal, 4)], rowId: r.rowKey, mid: r.mid, name: r.shortName,
           itemStyle: { color: REGION_META[r.regionKey].color, borderColor: '#fff', borderWidth: 1.5 },
           label: { show: true, position: i % 2 === 0 ? 'top' : 'bottom', formatter: r.shortName, color: '#4a4a4a', fontSize: 11, distance: 6 }
         };
       }),
       markLine: {
         symbol: 'none', silent: true, lineStyle: { type: 'dashed', color: REF_COLOR },
-        label: { formatter: '平台均值 ' + f2(META.meanUnitSubsidy), position: 'insideStartTop', color: REF_TEXT, fontSize: 10.5, distance: 4 },
-        data: [{ yAxis: round(META.meanUnitSubsidy, 4) }]
+        label: { formatter: '平台均值 ' + f2(platformYearStats().meanUnit), position: 'insideStartTop', color: REF_TEXT, fontSize: 10.5, distance: 4 },
+        data: [{ yAxis: round(platformYearStats().meanUnit, 4) }]
       }
     });
     if (givenRows.length) {
       series.push({
-        type: 'scatter', name: '导入·提供补助', z: 4, symbol: 'diamond', symbolSize: 16,
+        type: 'scatter', name: '导入·提供财政拨款', z: 4, symbol: 'diamond', symbolSize: 16,
         itemStyle: { color: IMPORT_COLOR, borderColor: '#fff', borderWidth: 1.5 },
         labelLayout: { hideOverlap: true },
         data: givenRows.map(function (r, i) {
           return {
-            value: [r.visitors, round(r.unitSubsidy, 4)], rowId: r.rowKey, name: r.name,
+            value: [r.visitors, round(r.unitFiscal, 4)], rowId: r.rowKey, name: r.name,
             itemStyle: { color: IMPORT_COLOR, borderColor: '#fff', borderWidth: 1.5 },
-            label: { show: true, position: i % 2 === 0 ? 'top' : 'bottom', formatter: truncateImportName(r.name, 8), color: IMPORT_TEXT, fontSize: 11, fontWeight: 700, distance: 7 }
-          };
-        })
-      });
-    }
-    if (estRows.length) {
-      series.push({
-        type: 'scatter', name: '导入·按500万估算', z: 4, symbol: 'diamond', symbolSize: 16,
-        itemStyle: { color: '#fff', borderColor: IMPORT_COLOR, borderWidth: 1.5 },
-        labelLayout: { hideOverlap: true },
-        data: estRows.map(function (r, i) {
-          return {
-            value: [r.visitors, round(r.unitSubsidy, 4)], rowId: r.rowKey, name: r.name,
-            itemStyle: { color: '#fff', borderColor: IMPORT_COLOR, borderWidth: 1.5 },
             label: { show: true, position: i % 2 === 0 ? 'top' : 'bottom', formatter: truncateImportName(r.name, 8), color: IMPORT_TEXT, fontSize: 11, fontWeight: 700, distance: 7 }
           };
         })
@@ -2027,15 +2283,15 @@
       legend: { top: 4, left: 0, itemWidth: 12, itemHeight: 10, itemGap: 14, textStyle: { color: '#525252', fontSize: 11.5 }, data: series.map(function (s) { return s.name; }) },
       tooltip: tt({ trigger: 'item', formatter: function (p) { return importTooltipHTML(rowMap[p.data.rowId]); } }),
       xAxis: valAxis({ name: '观众量（万人次）', nameLocation: 'middle', nameGap: 28, nameTextStyle: { color: '#8a8a8a', fontSize: 11 }, min: 0, max: Math.ceil(maxV * 1.1 / 50) * 50 }),
-      yAxis: valAxis({ name: '单位补助（元/人）', nameTextStyle: { color: '#8a8a8a', fontSize: 11 }, min: 0, max: Math.ceil(maxU * 1.16) }),
+      yAxis: valAxis({ name: '单位拨款（元/人）', nameTextStyle: { color: '#8a8a8a', fontSize: 11 }, min: 0, max: Math.ceil(maxU * 1.16) }),
       series: series
     };
   }
   function optImportRank(allRows) {
     var rowMap = {};
     allRows.forEach(function (r) { rowMap[r.rowKey] = r; });
-    var ordered = sortedRows(allRows, 'unitSubsidy', 'desc').slice(0, 24);
-    var maxU = Math.max.apply(null, ordered.map(function (r) { return r.unitSubsidy; }).concat([1]));
+    var ordered = sortedRows(allRows, 'unitFiscal', 'desc').slice(0, 24);
+    var maxU = Math.max.apply(null, ordered.map(function (r) { return r.unitFiscal; }).concat([1]));
     return {
       grid: { left: 8, right: 62, top: 14, bottom: 8, containLabel: true },
       tooltip: tt({
@@ -2048,16 +2304,16 @@
         type: 'bar', barWidth: 16,
         data: ordered.map(function (r) {
           var isImp = r.source === 'import';
-          var fill = isImp ? (r.origin === 'estimate' ? '#ffffff' : IMPORT_COLOR) : REGION_META[r.regionKey].color;
+          var fill = isImp ? IMPORT_COLOR : REGION_META[r.regionKey].color;
           return {
-            value: round(r.unitSubsidy, 4), rowId: r.rowKey, mid: r.mid, name: r.name,
-            itemStyle: { color: fill, borderColor: isImp && r.origin === 'estimate' ? IMPORT_COLOR : (isImp ? '#ffffff' : 'transparent'), borderWidth: isImp ? 1.2 : 0, borderRadius: [0, 5, 5, 0] },
-            label: { show: true, position: 'right', formatter: f2(r.unitSubsidy), color: '#2f2f2f', fontSize: 11, fontWeight: 600 }
+            value: round(r.unitFiscal, 4), rowId: r.rowKey, mid: r.mid, name: r.name,
+            itemStyle: { color: fill, borderColor: isImp ? '#ffffff' : 'transparent', borderWidth: isImp ? 1.2 : 0, borderRadius: [0, 5, 5, 0] },
+            label: { show: true, position: 'right', formatter: f2(r.unitFiscal), color: '#2f2f2f', fontSize: 11, fontWeight: 600 }
           };
         }),
         markLine: {
           symbol: 'none', silent: true, lineStyle: { type: 'dashed', color: REF_COLOR, width: 1.5 },
-          label: { show: false }, data: [{ xAxis: round(META.meanUnitSubsidy, 4) }]
+          label: { show: false }, data: [{ xAxis: round(platformYearStats().meanUnit, 4) }]
         }
       }]
     };
@@ -2070,15 +2326,16 @@
       { key: 'region', label: '区域', sort: function (r) { return r.region; }, render: function (r) { return esc(r.region); } },
       { key: 'year', label: '年份', align: 'right', sort: function (r) { return r.year; }, render: function (r) { return String(r.year); } },
       { key: 'visitors', label: '观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } },
-      { key: 'subsidy', label: '补助（万）', align: 'right', sort: function (r) { return r.subsidy; }, render: function (r) { return f1(r.subsidy); } },
-      { key: 'unitSubsidy', label: '单位补助（元/人）', align: 'right', sort: function (r) { return r.unitSubsidy; }, render: function (r) { return '<b>' + f2(r.unitSubsidy) + '</b>'; } },
-      { key: 'vsMean', label: '较平台均值', align: 'right', sort: function (r) { return r.unitSubsidy - META.meanUnitSubsidy; }, render: function (r) { return signedPct((r.unitSubsidy / META.meanUnitSubsidy - 1) * 100, 1); } },
-      { key: 'origin', label: '补助依据', sort: function (r) { return importOriginLabel(r.origin); }, render: function (r) { return '<span class="imp-origin">' + importOriginLabel(r.origin) + '</span>'; } }
+      { key: 'subsidy', label: '财政拨款（万）', align: 'right', sort: function (r) { return r.subsidy; }, render: function (r) { return f1(r.subsidy); } },
+      { key: 'unitFiscal', label: '单位拨款（元/人）', align: 'right', sort: function (r) { return r.unitFiscal; }, render: function (r) { return '<b>' + f2(r.unitFiscal) + '</b>'; } },
+      { key: 'vsMean', label: '较平台均值', align: 'right', sort: function (r) { return r.unitFiscal - platformYearStats().meanUnit; }, render: function (r) { return signedPct((r.unitFiscal / platformYearStats().meanUnit - 1) * 100, 1); } },
+      { key: 'origin', label: '拨款依据', sort: function (r) { return importOriginLabel(r.origin); }, render: function (r) { return '<span class="imp-origin">' + importOriginLabel(r.origin) + '</span>'; } }
     ];
   }
   function pageImport() {
     var imported = importState.rows;
     var hasData = importState.hasData && imported.length > 0;
+    var P = platformYearStats();
     var allRows = hasData ? importCombinedRows() : [];
     var feedback = '';
     if (importState.errors.length) {
@@ -2094,55 +2351,54 @@
       '<section class="card import-box"><header class="card-head"><div class="card-head-text"><h3 class="card-title">上传 / 粘贴其他博物馆数据</h3><p class="card-sub">CSV / Excel 首行必须为表头；CSV 支持逗号或制表符分隔、UTF-8 / GBK 自动识别；Excel 支持 .xlsx / .xls / .xlsm，默认读取第一个非空工作表；数据只在本地解析，不会上传。</p></div></header><div class="card-body">' +
       '<div class="import-drop" id="importDrop"><div class="import-drop-inner"><div class="import-drop-icon">' + ICON.data + '</div><div><b>拖拽 CSV / Excel 文件到这里</b>，或 <label class="btn primary small import-file-btn">选择文件<input type="file" id="importFile" accept=".csv,.txt,.tsv,.xlsx,.xls,.xlsm,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" class="import-file-input"></label><span class="import-file-name">' + (ui.importFileName ? esc(ui.importFileName) : '未选择文件') + '</span></div></div></div>' +
       '<div class="import-paste-label">或直接粘贴 CSV 文本（第一行为表头）</div>' +
-      '<textarea id="importText" class="import-textarea" rows="7" spellcheck="false" placeholder="博物馆名称,省份,年份,区域,观众量(万人次),补助金额(万元),单位补助(元/人),备注...">' + esc(ui.importText || '') + '</textarea>' +
+      '<textarea id="importText" class="import-textarea" rows="7" spellcheck="false" placeholder="博物馆名称,省份,年份,区域,观众量(万人次),财政拨款(万元),单位拨款(元/人),备注...">' + esc(ui.importText || '') + '</textarea>' +
       '<div class="import-actions"><button type="button" class="btn primary" data-action="import-parse">解析并对比</button><button type="button" class="btn ghost" data-action="import-sample">填入示例并对比</button><button type="button" class="btn ghost" data-action="import-template">下载示例 CSV</button>' + (hasData ? '<button type="button" class="btn ghost import-clear" data-action="import-clear">清除导入数据</button>' : '') + '</div>' +
       feedback + '</div></section>' +
-      '<section class="card import-guide"><header class="card-head"><div class="card-head-text"><h3 class="card-title">导入格式与对比口径</h3><p class="card-sub">最少只需填“博物馆名称”和“观众量”；其余列可选。</p></div></header><div class="card-body import-guide-body">' +
-      '<div class="import-format"><span>必需列</span><code>博物馆名称</code><code>观众量</code>（万人次）</div>' +
-      '<div class="import-format"><span>可选列</span><code>省份</code><code>年份</code><code>区域</code><code>补助金额</code>（万元）<code>单位补助</code>（元/人）<code>备注</code></div>' +
+      '<section class="card import-guide"><header class="card-head"><div class="card-head-text"><h3 class="card-title">导入格式与对比口径</h3><p class="card-sub">必须填“博物馆名称”和“观众量”，并至少填“财政拨款”或“单位拨款”之一。</p></div></header><div class="card-body import-guide-body">' +
+      '<div class="import-format"><span>必需列</span><code>博物馆名称</code><code>观众量</code>（万人次）<code>财政拨款</code>（万元）或<code>单位拨款</code>（元/人）</div>' +
+      '<div class="import-format"><span>可选列</span><code>省份</code><code>年份</code><code>区域</code><code>备注</code></div>' +
       '<ul class="import-rules">' +
-      '<li><b>补助怎么取：</b>优先使用“补助金额”，其次使用“单位补助”，两者都为空时按平台口径 <b>500 万元/馆</b>估算并在结果中标注。</li>' +
-      '<li><b>单位：</b>观众量默认按“万人次”；若表头写的是“人次 / 人数”且不含“万”，会自动换算为万人次。补助默认按“万元”，也支持“元 / 亿元”表头。</li>' +
+      '<li><b>财政拨款怎么取：</b>优先使用“财政拨款”，其次使用“单位拨款”；两者都为空的行会跳过并列出原因，<b>不再按 500 万元/馆估算</b>。</li>' +
+      '<li><b>单位：</b>观众量默认按“万人次”；若表头写的是“人次 / 人数”且不含“万”，会自动换算为万人次。财政拨款默认按“万元”，也支持“元 / 亿元”表头。</li>' +
       '<li><b>Excel：</b>支持 .xlsx / .xls / .xlsm；第一行必须是表头，默认读取第一个非空工作表；请避免在表头之前放标题行，合并单元格或双重表头可能导致解析异常。</li>' +
-      '<li><b>别名：</b>支持“博物馆 / 馆名 / museum”“年参观量”“补助 / subsidy”等常见写法；表头不区分大小写。</li>' +
+      '<li><b>别名：</b>支持“博物馆 / 馆名 / museum”“年参观量”“财政拨款 / subsidy”等常见写法；表头不区分大小写。</li>' +
       '<li><b>限制：</b>一次最多导入 ' + IMPORT_MAX_ROWS + ' 馆；空行自动忽略，格式错误的行会跳过并列出原因。</li>' +
-      '<li><b>隔离性：</b>导入数据独立于平台 9 馆数据，不会写回 CSV 或 data.js，也不会改变平台原有页面。</li>' +
+      '<li><b>隔离性：</b>导入数据独立于平台 ' + P.n + ' 馆数据，不会写回 CSV 或 data.js，也不会改变平台原有页面。</li>' +
       '<li><b>保存范围：</b>只保存在当前页面会话中，刷新后清空；如需长期保存请保留原 CSV / Excel 文件。</li>' +
-      '</ul><div class="import-platform-ref"><div><span>平台基准</span><b>' + META.n + ' 馆 · ' + f1(META.totalVisitorsWan) + ' 万人次</b></div><div><span>单位补助均值</span><b>' + f2(META.meanUnitSubsidy) + ' 元/人</b></div><div><span>平台区间</span><b>' + f2(META.minUnitSubsidy) + '—' + f2(META.maxUnitSubsidy) + ' 元/人</b></div></div>' +
+      '</ul><div class="import-platform-ref"><div><span>平台基准</span><b>' + P.n + ' 馆 · ' + f1(P.totalV) + ' 万人次</b></div><div><span>单位拨款均值</span><b>' + f2(P.meanUnit) + ' 元/人</b></div><div><span>平台区间</span><b>' + f2(P.minUnit) + '—' + f2(P.maxUnit) + ' 元/人</b></div></div>' +
       '</div></section></div>';
-    var head = pageHead('IMPORT & COMPARE', '导入对比', '上传或粘贴其他博物馆的观众量与补助数据，与平台 9 家省级馆同屏比较观众量、单位补助和相对均值。', '<span class="scope-pill">平台 9 馆' + (hasData ? ' + 导入 ' + imported.length + ' 馆' : ' · 等待导入') + '</span>');
+    var head = pageHead('IMPORT & COMPARE', '导入对比', '上传或粘贴其他博物馆的观众量与财政拨款数据，与平台 ' + P.n + ' 馆（' + state.year + ' 年）同屏比较观众量、单位拨款和相对均值。', '<span class="scope-pill">平台 ' + P.n + ' 馆 · ' + state.year + (hasData ? ' + 导入 ' + imported.length + ' 馆' : ' · 等待导入') + '</span>');
     if (!hasData) {
       return head + panel + '<section class="card import-empty"><div class="card-body"><div class="empty-state small"><div class="empty-icon">' + ICON.filter + '</div><p>还没有导入数据。可以点击“填入示例并对比”立即查看效果，或按上方格式上传 CSV / Excel 或粘贴 CSV 文本。</p><span class="empty-hint">导入数据只保存在当前页面会话中，刷新后清空。</span></div></div></section>';
     }
     var impTotalV = sum(imported, function (r) { return r.visitors; });
-    var impTotalSub = sum(imported, function (r) { return r.subsidy; });
-    var impMean = impTotalV > 0 ? impTotalSub / impTotalV : 0;
-    var meanDiff = (impMean / META.meanUnitSubsidy - 1) * 100;
-    var above = imported.filter(function (r) { return r.unitSubsidy > META.meanUnitSubsidy; }).length;
-    var estimatedCount = imported.filter(function (r) { return r.origin === 'estimate'; }).length;
+    var impTotalFiscal = sum(imported, function (r) { return r.subsidy; });
+    var impMean = impTotalV > 0 ? impTotalFiscal / impTotalV : 0;
+    var meanDiff = (impMean / P.meanUnit - 1) * 100;
+    var above = imported.filter(function (r) { return r.unitFiscal > P.meanUnit; }).length;
     var kpis = kpiGrid([
-      { label: '导入馆数', value: imported.length + ' <small>馆</small>', sub: '平台基准 ' + META.n + ' 馆 · 跳过 ' + importState.errors.length + ' 行' },
-      { label: '导入观众量合计', value: f1(impTotalV) + ' <small>万人次</small>', sub: '平台 9 馆 ' + f1(META.totalVisitorsWan) + ' 万人次' },
-      { label: '导入单位补助均值', value: f2(impMean) + ' <small>元/人</small>', sub: '平台均值 ' + f2(META.meanUnitSubsidy) + ' 元/人 · ' + (meanDiff >= 0 ? '高 ' : '低 ') + f1(Math.abs(meanDiff)) + '%' },
-      { label: '高于平台均值', value: above + ' <small>/ ' + imported.length + ' 馆</small>', sub: '单位补助 > ' + f2(META.meanUnitSubsidy) + ' 元/人' + (estimatedCount ? '；估算补助 ' + estimatedCount + ' 馆' : '') }
+      { label: '导入馆数', value: imported.length + ' <small>馆</small>', sub: '平台基准 ' + P.n + ' 馆 · 跳过 ' + importState.errors.length + ' 行' },
+      { label: '导入观众量合计', value: f1(impTotalV) + ' <small>万人次</small>', sub: '平台 ' + P.n + ' 馆 ' + f1(P.totalV) + ' 万人次' },
+      { label: '导入单位拨款均值', value: f2(impMean) + ' <small>元/人</small>', sub: '平台均值 ' + f2(P.meanUnit) + ' 元/人 · ' + (meanDiff >= 0 ? '高 ' : '低 ') + f1(Math.abs(meanDiff)) + '%' },
+      { label: '高于平台均值', value: above + ' <small>/ ' + imported.length + ' 馆</small>', sub: '单位拨款 > ' + f2(P.meanUnit) + ' 元/人' }
     ]);
-    var rankSorted = sortedRows(allRows, 'unitSubsidy', 'desc');
-    var rankSubtitle = '按单位补助从高到低排序' + (rankSorted.length > 24 ? '；图中显示前 24 馆，完整数据见明细表' : '') + '；虚线为平台均值 ' + f2(META.meanUnitSubsidy) + ' 元/人';
+    var rankSorted = sortedRows(allRows, 'unitFiscal', 'desc');
+    var rankSubtitle = '按单位拨款从高到低排序' + (rankSorted.length > 24 ? '；图中显示前 24 馆，完整数据见明细表' : '') + '；虚线为平台均值 ' + f2(P.meanUnit) + ' 元/人';
     var cards = [
       card({
-        id: 'imp_scatter', title: '观众量 × 单位补助：平台 vs 导入', subtitle: '圆点 = 平台 9 馆；菱形 = 导入馆（白底菱形表示补助按 500 万元估算）；虚线为平台均值', span: 'span-7', meta: { unit: '万人次 / 元·人⁻¹', source: '平台 S01/S02 + 用户导入', caliber: '单位补助 = 补助金额 ÷ 观众量；平台均值 ' + f2(META.meanUnitSubsidy) + ' 元/人', missing: '—' },
+        id: 'imp_scatter', title: '观众量 × 单位拨款：平台 vs 导入', subtitle: '圆点 = 平台 ' + P.n + ' 馆；菱形 = 导入馆；虚线为平台均值', span: 'span-7', meta: { unit: '万人次 / 元·人⁻¹', source: '平台 S06/S07 + 用户导入', caliber: '单位拨款 = 财政拨款 ÷ 观众量；平台均值 ' + f2(P.meanUnit) + ' 元/人', missing: '—' },
         rows: function () { return importTableRows(allRows); },
         draw: function (el) { chartBox(el, optImportScatter(allRows), 430, null, chartDblClick); }
       }),
       card({
-        id: 'imp_rank', title: '单位补助排名：平台 + 导入', subtitle: rankSubtitle, span: 'span-5', meta: { unit: '元/人', source: '平台 S01/S02 + 用户导入', caliber: '平台馆按 500 万元/馆；导入馆按用户数据或估算', missing: '—' },
+        id: 'imp_rank', title: '单位拨款排名：平台 + 导入', subtitle: rankSubtitle, span: 'span-5', meta: { unit: '元/人', source: '平台 S06/S07 + 用户导入', caliber: '平台馆按 ' + state.year + ' 年财政拨款；导入馆按用户数据', missing: '—' },
         rows: function () { return importTableRows(allRows); },
-        draw: function (el) { var sorted = sortedRows(allRows, 'unitSubsidy', 'desc'); var shown = sorted.slice(0, 24); var h = Math.min(900, Math.max(360, shown.length * 28 + 56)); chartBox(el, optImportRank(allRows), h, null, chartDblClick, importLegendHTML()); }
+        draw: function (el) { var sorted = sortedRows(allRows, 'unitFiscal', 'desc'); var shown = sorted.slice(0, 24); var h = Math.min(900, Math.max(360, shown.length * 28 + 56)); chartBox(el, optImportRank(allRows), h, null, chartDblClick, importLegendHTML()); }
       }),
       card({
-        id: 'imp_table', title: '平台 × 导入 明细（点击表头排序）', subtitle: '完整列出平台 9 馆与全部导入馆；平台馆名可点击进入馆详情', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万人次 / 万元 / 元·人⁻¹', source: '平台 S01/S02 + 用户导入', caliber: '导入数据的补助依据见末列；未提供补助时按 500 万元/馆估算', missing: '—' },
+        id: 'imp_table', title: '平台 × 导入 明细（点击表头排序）', subtitle: '完整列出平台 ' + P.n + ' 馆与全部导入馆；平台馆名可点击进入馆详情', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万人次 / 万元 / 元·人⁻¹', source: '平台 S06/S07 + 用户导入', caliber: '导入数据的拨款依据见末列；未提供财政拨款的行已跳过', missing: '—' },
         rows: function () { return importTableRows(allRows); },
-        draw: function (el) { el.innerHTML = renderTable('imp_table', importTableColumns(), allRows, { defaultKey: 'unitSubsidy', defaultDir: 'desc' }); }
+        draw: function (el) { el.innerHTML = renderTable('imp_table', importTableColumns(), allRows, { defaultKey: 'unitFiscal', defaultDir: 'desc' }); }
       })
     ].join('');
     return head + panel + kpis + '<div class="grid">' + cards + '</div>';
@@ -2152,107 +2408,217 @@
   function detailHistoryRows(m) {
     return m.history.map(function (h, i) {
       var prev = i > 0 ? m.history[i - 1].visitors : null;
+      var fh = (m.fiscalHistory || [])[i] || {};
+      var prevF = i > 0 ? (m.fiscalHistory[i - 1] || {}).valueWan : null;
+      var fval = fh.valueWan == null ? null : fh.valueWan;
       return {
         year: h.year, visitors: h.visitors,
         yoy: prev ? (h.visitors / prev - 1) * 100 : null,
-        segment: h.segment, sourceId: h.sourceId,
-        used: h.year === 2024 ? '是（基准年）' : '否（仅趋势参考）', note: h.note
+        visitorNature: h.dataNature || h.quality || '未取得',
+        visitorMeta: h,
+        fiscalWan: fval,
+        fiscalNature: fh.dataNature || fh.quality || '未取得',
+        fiscalMeta: fh,
+        fiscalYoy: (fval != null && prevF != null) ? (fval / prevF - 1) * 100 : null,
+        oneTime: !!fh.oneTime,
+        sourceId: h.sourceId,
+        fiscalSourceId: fh.sourceId || '',
+        isCurrent: h.year === state.year,
+        note: h.note
       };
     });
   }
   function pageDetail(scope) {
     var m = byId[state.m] || byId.shaanxi;
     if (!m) return pageHead('馆详情', '馆详情', '', '') + emptyState();
-    var vsMean = (m.unitSubsidy / META.meanUnitSubsidy - 1) * 100;
-    var centralUnits = M.map(function (x) { return x.centralUnitCost; });
+    var mv = yearMuseum(m, state.year);
+    var hasFiscal = mv.fiscalWan != null;
+    var allYear = fiscalMuseums(yearMuseums(state.year));
+    var totalVYear = sum(allYear, function (x) { return x.visitors; });
+    var totalFYear = sum(allYear, function (x) { return x.fiscalWan; });
+    var meanYear = totalVYear ? totalFYear / totalVYear : 0;
+    mv.unitFiscal = hasFiscal && mv.visitors ? mv.fiscalWan / mv.visitors : null;
+    mv.visitorShareAll = totalVYear ? mv.visitors / totalVYear * 100 : null;
+    mv.fiscalShare = totalFYear ? mv.fiscalWan / totalFYear * 100 : null;
+    var rankV = sortedRows(allYear, 'visitors', 'desc').findIndex(function (x) { return x.id === m.id; }) + 1;
+    mv.rankVisitorsAll = rankV || null;
+    var vsMean = (hasFiscal && meanYear) ? (mv.unitFiscal / meanYear - 1) * 100 : null;
+    var prevYear = state.year - 1;
+    var prevF = fiscalOfYear(m, prevYear);
+    var deltaF = (hasFiscal && prevF != null) ? mv.fiscalWan - prevF : null;
+    var deltaFPct = (hasFiscal && prevF) ? (mv.fiscalWan / prevF - 1) * 100 : null;
+    var crossLinks = M.map(function (x) { return '<option value="' + x.id + '" ' + (x.id === m.id ? 'selected' : '') + '>' + esc(x.museum) + '</option>'; }).join('');
+    var flags = (mv.hasAI ? natureCombinedTag(mv) : '') + (mv.oneTime ? ' ' + oneTimeTag(mv) : '');
     var detailTop = '<div class="detail-top"><div class="detail-nav"><button type="button" class="btn ghost small" data-action="detail-step" data-step="-1">‹ 上一馆</button><select id="detailSelect" class="detail-select" aria-label="选择博物馆">' +
-      M.map(function (x) { return '<option value="' + x.id + '" ' + (x.id === m.id ? 'selected' : '') + '>' + esc(x.museum) + '</option>'; }).join('') +
-      '</select><button type="button" class="btn ghost small" data-action="detail-step" data-step="1">下一馆 ›</button></div><span class="detail-scope">筛选条件保留 · 当前范围 ' + scope.length + ' / 9 馆</span></div>';
+      crossLinks +
+      '</select><button type="button" class="btn ghost small" data-action="detail-step" data-step="1">下一馆 ›</button></div><span class="detail-scope">筛选条件保留 · 当前范围 ' + scope.length + ' / ' + META.n + ' 馆 · ' + state.year + ' 年 ' + flags + '</span></div>';
     var kpis = kpiGrid([
-      { label: '2024 观众量', value: f1(m.visitors) + ' <small>万人次</small>', sub: '9 馆中第 ' + m.rankVisitors + ' 名 · 占 ' + f1(m.visitorShare) + '%' },
-      { label: '单位补助', value: f2(m.unitSubsidy) + ' <small>元/人</small>', sub: '九馆均值 ' + f2(META.meanUnitSubsidy) + ' · ' + (vsMean >= 0 ? '高 ' : '低 ') + f1(Math.abs(vsMean)) + '%' },
-      { label: '补助与分担', value: f0(m.subsidyWan) + ' <small>万元</small>', sub: '中央 ' + f0(m.centralWan) + ' · 地方 ' + f0(m.localWan) + '（' + esc(m.tierLabel) + '）' },
-      { label: '中央资金单位成本', value: f2(m.centralUnitCost) + ' <small>元/人</small>', sub: '九馆区间 ' + f2(Math.min.apply(null, centralUnits)) + '—' + f2(Math.max.apply(null, centralUnits)) + ' 元/人' }
+      { label: state.year + ' 观众量', value: hasFiscal ? f1(mv.visitors) + ' <small>万人次</small>' : '—', sub: '11 馆中第 ' + (rankV || '—') + ' 名 · 占 ' + f1(mv.visitorShareAll) + '% · ' + natureTag(mv.visitorNature) },
+      { label: state.year + ' 财政拨款', value: hasFiscal ? f0(mv.fiscalWan) + ' <small>万元</small>' : '未披露', sub: hasFiscal ? '占 11 馆 ' + f1(mv.fiscalShare) + '% · ' + natureTag(mv.fiscalNature) + (mv.oneTime ? ' ' + oneTimeTag(mv) : '') : '该馆 ' + state.year + ' 年未披露一般公共预算财政拨款' },
+      { label: '单位拨款', value: hasFiscal ? f2(mv.unitFiscal) + ' <small>元/人</small>' : '—', sub: hasFiscal ? '平台均值（' + state.year + ' 年 ' + META.n + ' 馆） ' + f2(meanYear) + ' · ' + (vsMean >= 0 ? '高 ' : '低 ') + f1(Math.abs(vsMean)) + '%' : '无 ' + state.year + ' 财政拨款，无法计算' },
+      { label: prevYear + ' → ' + state.year + ' 财政变化', value: deltaF == null ? '—' : signedMg(deltaF, 1) + ' <small>万元</small>', sub: deltaFPct == null ? '—' : signedPct(deltaFPct, 1) + ' · ' + prevYear + ' 年 ' + f0(prevF) + ' 万元' }
     ]);
+    var sourceLinks = (m.fiscalSourceLinks || []).map(function (u) { return '<li><a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(u) + '</a></li>'; }).join('');
+    var sourceLinksBlock = (m.fiscalSourceLinks || []).length
+      ? '<details class="caliber-links"><summary>2019—2024 原始来源链接（' + m.fiscalSourceLinks.length + '）</summary><ul>' + sourceLinks + '</ul></details>'
+      : '<p class="muted-line">2019—2024 原始来源见 S01/S02 报告；2025 年与 AI 估算见 S06/S07。</p>';
+    var qualityRows = [];
+    m.history.forEach(function (h) {
+      if (h.dataNature !== '实测') qualityRows.push({ year: h.year, indicator: '接待观众', value: f1(h.visitors) + ' 万人次', nature: h.dataNature, confidence: h.confidence || '—', interval: h.interval || '—', method: h.method || '—' });
+    });
+    m.fiscalHistory.forEach(function (h) {
+      if (h.dataNature !== '实测') qualityRows.push({ year: h.year, indicator: '财政拨款', value: f0(h.valueWan) + ' 万元', nature: h.dataNature, confidence: h.confidence || '—', interval: h.interval || '—', method: h.method || '—' });
+    });
+    qualityRows.sort(function (a, b) { return (a.year - b.year) || (a.indicator === b.indicator ? 0 : (a.indicator === '财政拨款' ? -1 : 1)); });
+    var qualityOpts = qualityRows.map(function (r) { return { year: r.year, indicator: r.indicator, value: r.value, nature: r.nature, confidence: r.confidence, interval: r.interval, method: r.method }; });
     var cards = [
       card({
-        id: 'dt_trend', title: '观众量趋势（2019—2024）', subtitle: '2019—2023 为历史参考；2024 为海报基准年；大点为 2024', span: 'span-7', styleTool: true, meta: { unit: '万人次', source: 'S02 实验三 / S01 海报', caliber: '2019—2023 仅趋势参考；2024 基准年', missing: '0%' },
-        rows: function () { return detailHistoryRows(m).map(function (r) { return { '年份': r.year, '观众量(万)': r.visitors, '同比(%)': r.yoy == null ? null : round(r.yoy, 2), '口径': r.segment, '来源': r.sourceId }; }); },
+        id: 'dt_trend', title: '观众量趋势（2019—2025）', subtitle: '11 馆 × 7 年；大点 = 当前年 ' + state.year + '；AI 客流在表格与数据质量卡标注', span: 'span-7', styleTool: true, meta: { unit: '万人次', source: 'S06/S07 面板', caliber: '2019—2025 单馆观众量', missing: 'AI 客流 ' + m.history.filter(function (h) { return h.dataNature === 'AI估算'; }).length + ' 格' },
+        rows: function () { return detailHistoryRows(m).map(function (r) { return { '年份': r.year, '观众量(万)': r.visitors, '同比(%)': r.yoy == null ? null : round(r.yoy, 2), '数据性质': r.visitorNature, '来源': r.sourceId }; }); },
         draw: function (el) { chartBox(el, optTrend(m), 340, function (p) { if (p && p.data && p.data.mid) gotoDetail(p.data.mid); }); }
       }),
       card({
-        id: 'dt_split', title: '500 万元分担结构', subtitle: '中央 ' + f0(m.centralWan) + ' 万元 + 地方 ' + f0(m.localWan) + ' 万元（' + esc(m.tierLabel) + '）；分档不改变总额', span: 'span-5', meta: { unit: '万元', source: 'S01 海报', caliber: '每馆 500 万元定额；分档比例', missing: '0%' },
-        rows: function () { return [{ '资金来源': '中央资金', '金额(万元)': m.centralWan, '占比(%)': round(m.centralWan / m.subsidyWan * 100, 1), '分担档次': m.tierLabel }, { '资金来源': '地方资金', '金额(万元)': m.localWan, '占比(%)': round(m.localWan / m.subsidyWan * 100, 1), '分担档次': m.tierLabel }]; },
-        draw: function (el) { chartBox(el, optSplit(m), 340); }
+        id: 'dt_fiscal', title: '财政拨款趋势（2019—2025）', subtitle: '蓝=实测、橙=原有推算、橙红=AI估算；† = 含一次性资金；缺失年份留空', span: 'span-5', tool: false, meta: { unit: '万元', source: 'S06/S07 面板', caliber: '单馆年度财政拨款', missing: 'AI/一次性：' + m.fiscalHistory.filter(function (h) { return h.dataNature === 'AI估算' || h.oneTime; }).length + ' 格' },
+        rows: function () { return (m.fiscalHistory || []).map(function (h) { return { '年份': h.year, '财政拨款(万)': h.valueWan, '数据性质': h.dataNature, '一次性': h.oneTime ? '是' : '' }; }); },
+        draw: function (el) { chartBox(el, optFiscalHistory(m), 340); }
       }),
       card({
-        id: 'dt_compare', title: '与九馆均值 / 同档均值对比', subtitle: '单位补助与中央资金单位观众成本；同档均值按相同分担档次加权', span: 'span-7', meta: { unit: '元/人', source: 'S01 海报 / S02 实验三', caliber: '均值 = 资金合计 ÷ 观众量合计；同档加权', missing: '0%' },
-        rows: function () { return detailCompareRows(m).map(function (r) { return { '对标': r.label, '单位补助(元/人)': round(r.unit, 4), '中央资金单位成本(元/人)': round(r.central, 4) }; }); },
-        draw: function (el) { chartBox(el, optCompare(m), 330); }
-      }),
-      '<section class="card span-5"><header class="card-head"><div class="card-head-text"><h3 class="card-title">来源与口径</h3><p class="card-sub">本馆数据来源、反推口径与待校核事项</p></div></header><div class="card-body caliber-body"><ul class="caliber-list">' +
-        '<li><b>2024 观众量</b>：' + esc(m.note) + '</li>' +
-        '<li><b>历史观众量</b>：2019—2023 取实验三清洗件（S02），仅作趋势参考，不参与补助、份额与重分配。</li>' +
-        '<li><b>补助与分担</b>：每馆 500 万元；' + esc(m.tierLabel) + '（中央 ' + f0(m.centralWan) + ' 万元、地方 ' + f0(m.localWan) + ' 万元）；来源 S01。</li>' +
-        '<li><b>单位补助</b>：500 ÷ ' + f1(m.visitors) + ' = ' + f2(m.unitSubsidy) + ' 元/人；海报标注 ' + f2(m.unitSubsidyPoster) + ' 元/人，自洽。</li>' +
-        '<li><b>中央单位成本</b>：' + f0(m.centralWan) + ' ÷ ' + f1(m.visitors) + ' = ' + f2(m.centralUnitCost) + ' 元/人。</li>' +
-        '</ul><p class="caliber-foot">风险提示：观众量为反推值；宁夏观众量口径（119.9 vs 130.6 万）、陕西 w=1 显示值（+480.3 vs +481 万）待确认。n=9，仅做规则计算与相关描述，不做因果推断。</p></div></section>',
-      card({
-        id: 'dt_history', title: '逐年观众量与口径（点击表头排序）', subtitle: '2019—2023 仅作趋势参考；2024 为基准年，参与全部错配计算', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万人次 / %', source: 'S02 实验三 / S01 海报', caliber: '2024 基准年 + 2019—2023 历史参考', missing: '0%' },
-        rows: function () { return detailHistoryRows(m).map(function (r) { return { '年份': r.year, '观众量(万)': r.visitors, '同比(%)': r.yoy == null ? null : round(r.yoy, 2), '口径': r.segment, '来源': r.sourceId, '是否参与错配计算': r.used }; }); },
+        id: 'dt_compare', title: '与平台均值 / 同类均值对比（' + state.year + '）', subtitle: '单位拨款 = 财政拨款 ÷ 观众量；平台均值 = 当前年 ' + META.n + ' 馆；同类均值按九省省级馆 / 扩展重点馆分组', span: 'span-7', meta: { unit: '元/人', source: 'S06/S07 面板', caliber: '均值 = 财政拨款合计 ÷ 观众量合计', missing: '当前年 AI/一次性：' + (mv.hasAI ? '有' : '无') + (mv.oneTime ? ' / 有' : ' / 无') },
+        rows: function () { return detailCompareRows(mv).map(function (r) { return { '对标': r.label, '单位拨款(元/人)': round(r.unit, 4) }; }); },
         draw: function (el) {
+          var opt = optCompare(mv);
+          if (!opt) { el.innerHTML = '<div class="empty-state small">该馆 ' + state.year + ' 年财政拨款未披露，暂无法计算单位拨款。</div>'; return; }
+          chartBox(el, opt, 330);
+        }
+      }),
+      '<section class="card span-5"><header class="card-head"><div class="card-head-text"><h3 class="card-title">来源与口径</h3><p class="card-sub">本馆数据来源、AI/原有推算与一次性资金</p></div></header><div class="card-body caliber-body"><ul class="caliber-list">' +
+        '<li><b>' + state.year + ' 观众量</b>：' + (hasFiscal ? f1(mv.visitors) + ' 万人次' : '—') + '，数据性质 ' + natureTag(mv.visitorNature) + '；来源 S06。</li>' +
+        '<li><b>2019—2025 面板</b>：S06/S07；11 馆 × 7 年 × 2 指标 = 154 格，实测 117、原有推算 6、AI 估算 31。</li>' +
+        '<li><b>' + state.year + ' 财政拨款</b>：' + (hasFiscal ? f0(mv.fiscalWan) + ' 万元，数据性质 ' + natureTag(mv.fiscalNature) + (mv.oneTime ? '，' + oneTimeTag(mv) : '') : '未披露') + '；来源 S06。</li>' +
+        '<li><b>单位拨款</b>：' + (hasFiscal ? f0(mv.fiscalWan) + ' ÷ ' + f1(mv.visitors) + ' = ' + f2(mv.unitFiscal) + ' 元/人。' : '—') + '</li>' +
+        '<li><b>馆级备注</b>：' + esc(m.note) + '</li>' +
+        '</ul>' + sourceLinksBlock +
+        '<p class="caliber-foot">风险提示：AI 估算 31 格、原有推算 6 格；AI 估算不得用于精确同比、考核或决算引用。2025 年河南、甘肃、内蒙古含一次性资金，不宜与正常年份直接比较；2022—2025 年 6 家可比馆是唯一无 AI、无一次性的趋势口径。平台只做规则计算与相关描述，不做因果推断。</p></div></section>',
+      card({
+        id: 'dt_quality', title: '数据质量与估算明细', subtitle: '列出本馆所有原有推算 / AI 估算格；实测值不在本表重复；方法、置信度与参考区间来自 S06/S07', span: 'span-12', bodyClass: 'is-table', meta: { unit: '—', source: 'S06/S07 面板', caliber: '单馆非实测格清单', missing: '非实测 ' + qualityRows.length + ' 格' },
+        rows: function () { return qualityRows.map(function (r) { return { '年份': r.year, '指标': r.indicator, '数值': r.value, '数据性质': r.nature, '置信度': r.confidence, '参考区间': r.interval, '估算方法/依据': r.method }; }); },
+        draw: function (el) {
+          if (!qualityRows.length) { el.innerHTML = '<div class="empty-state small">该馆 2019—2025 年全部为实测值。</div>'; return; }
           var cols = [
             { key: 'year', label: '年份', sort: function (r) { return r.year; }, render: function (r) { return String(r.year); } },
+            { key: 'indicator', label: '指标', sort: function (r) { return r.indicator; }, render: function (r) { return esc(r.indicator); } },
+            { key: 'value', label: '数值', align: 'right', sort: function (r) { return r.value; }, render: function (r) { return esc(r.value); } },
+            { key: 'nature', label: '数据性质', sort: function (r) { return r.nature; }, render: function (r) { return natureTag(r.nature); } },
+            { key: 'confidence', label: '置信度', sort: function (r) { return r.confidence; }, render: function (r) { return esc(r.confidence); } },
+            { key: 'interval', label: '参考区间', sort: function (r) { return r.interval; }, render: function (r) { return esc(r.interval); } },
+            { key: 'method', label: '估算方法 / 依据', sort: function (r) { return r.method; }, render: function (r) { return '<span class="method-cell">' + esc(r.method) + '</span>'; } }
+          ];
+          el.innerHTML = renderTable('dt_quality', cols, qualityOpts, { defaultKey: 'year', defaultDir: 'asc' });
+        }
+      }),
+      card({
+        id: 'dt_history', title: '逐年观众量与财政拨款（2019—2025）', subtitle: '当前年 = ' + state.year + '；数据性质列标注实测/原有推算/AI估算；一次性列标注 2025 年一次性资金', span: 'span-12', bodyClass: 'is-table', meta: { unit: '万人次 / 万元 / %', source: 'S06/S07 面板', caliber: '2019—2025 单馆序列', missing: '非实测 ' + qualityRows.length + ' 格' },
+        rows: function () { return detailHistoryRows(m).map(function (r) { return { '年份': r.year, '观众量(万)': r.visitors, '观众性质': r.visitorNature, '观众同比(%)': r.yoy == null ? null : round(r.yoy, 2), '财政拨款(万)': r.fiscalWan, '财政性质': r.fiscalNature, '一次性': r.oneTime ? '是' : '', '财政同比(%)': r.fiscalYoy == null ? null : round(r.fiscalYoy, 2), '当前年': r.isCurrent ? '是' : '' }; }); },
+        draw: function (el) {
+          var cols = [
+            { key: 'year', label: '年份', sort: function (r) { return r.year; }, render: function (r) { return String(r.year) + (r.isCurrent ? ' <span class="tag base">当前年</span>' : ''); } },
             { key: 'visitors', label: '观众量（万）', align: 'right', sort: function (r) { return r.visitors; }, render: function (r) { return f1(r.visitors); } },
-            { key: 'yoy', label: '同比', align: 'right', sort: function (r) { return r.yoy == null ? -999 : r.yoy; }, render: function (r) { return r.yoy == null ? '—' : signedPct(r.yoy, 1); } },
-            { key: 'segment', label: '口径', sort: function (r) { return r.segment; }, render: function (r) { return r.segment === '基准年' ? '<span class="tag base">基准年</span>' : '<span class="tag hist">历史参考</span>'; } },
-            { key: 'sourceId', label: '来源', sort: function (r) { return r.sourceId; }, render: function (r) { return r.sourceId; } },
-            { key: 'used', label: '是否参与错配计算', sort: function (r) { return r.used; }, render: function (r) { return r.used; } }
+            { key: 'visitorNature', label: '观众性质', sort: function (r) { return r.visitorNature; }, render: function (r) { return natureTag(r.visitorNature); } },
+            { key: 'yoy', label: '观众同比', align: 'right', sort: function (r) { return r.yoy == null ? -999 : r.yoy; }, render: function (r) { return r.yoy == null ? '—' : signedPct(r.yoy, 1); } },
+            { key: 'fiscalWan', label: '财政拨款（万）', align: 'right', sort: function (r) { return r.fiscalWan == null ? -1 : r.fiscalWan; }, render: function (r) { return r.fiscalWan == null ? '—' : f0(r.fiscalWan); } },
+            { key: 'fiscalNature', label: '财政性质', sort: function (r) { return r.fiscalNature; }, render: function (r) { return natureTag(r.fiscalNature); } },
+            { key: 'oneTime', label: '一次性', sort: function (r) { return r.oneTime ? 1 : 0; }, render: function (r) { return r.oneTime ? '<span class="tag one-time">含一次性</span>' : '—'; } },
+            { key: 'fiscalYoy', label: '财政同比', align: 'right', sort: function (r) { return r.fiscalYoy == null ? -999 : r.fiscalYoy; }, render: function (r) { return r.fiscalYoy == null ? '—' : signedPct(r.fiscalYoy, 1); } }
           ];
           el.innerHTML = renderTable('dt_history', cols, detailHistoryRows(m), { defaultKey: 'year', defaultDir: 'asc' });
         }
       })
     ].join('');
-    return pageHead('MUSEUM DETAIL · 2024 基准年', esc(m.museum), esc(m.province) + ' · ' + REGION_META[m.regionKey].label + ' · 分担档次 ' + esc(m.tierLabel), '<button type="button" class="btn ghost" data-action="back">' + ICON.back + ' 返回</button>') + detailTop + kpis + '<div class="grid">' + cards + '</div>';
+    return pageHead('MUSEUM DETAIL · 2019—2025', esc(m.museum), esc(m.province) + ' · ' + REGION_META[m.regionKey].label + ' · 馆类 ' + esc(m.categoryLabel) + ' · 当前年 ' + state.year, '<button type="button" class="btn ghost" data-action="back">' + ICON.back + ' 返回</button>') + detailTop + kpis + '<div class="grid">' + cards + '</div>';
   }
 
   // ---------- 数据说明 ----------
   function pageData(scope) {
     var full = META;
-    var shaanxi = byId.shaanxi, qinghai = byId.qinghai;
+    var shaanxi = byId.shaanxi, henan = byId.henan;
+    var topGain = byId[full.w1TopGain] || henan;
+    var topLoss = byId[full.w1TopLoss] || henan;
+    var aiRows = [], originalRows = [], oneTimeRows = [];
+    M.forEach(function (m) {
+      m.history.forEach(function (h) {
+        if (h.dataNature === 'AI估算') aiRows.push({ '博物馆': m.museum, '年份': h.year, '指标': '接待观众', '数值': f1(h.visitors) + ' 万人次', '估算方法/依据': h.method, '置信度': h.confidence, '参考区间': h.interval });
+        if (h.dataNature === '原有推算') originalRows.push({ '博物馆': m.museum, '年份': h.year, '指标': '接待观众', '数值': f1(h.visitors) + ' 万人次', '估算方法/依据': h.method || '往期报告倒推（非本次）', '置信度': h.confidence || '中', '参考区间': h.interval || '—' });
+      });
+      m.fiscalHistory.forEach(function (h) {
+        if (h.dataNature === 'AI估算') aiRows.push({ '博物馆': m.museum, '年份': h.year, '指标': '财政拨款', '数值': f0(h.valueWan) + ' 万元', '估算方法/依据': h.method, '置信度': h.confidence, '参考区间': h.interval });
+        if (h.dataNature === '原有推算') originalRows.push({ '博物馆': m.museum, '年份': h.year, '指标': '财政拨款', '数值': f0(h.valueWan) + ' 万元', '估算方法/依据': h.method || '往期报告倒推（非本次）', '置信度': h.confidence || '中', '参考区间': h.interval || '—' });
+        if (h.oneTime) oneTimeRows.push({ '博物馆': m.museum, '年份': h.year, '财政拨款(万)': f0(h.valueWan), '数据性质': h.dataNature, '说明': m.id === 'henan' ? '北院区项目等一次性资金' : (m.id === 'gansu' ? '扩建工程等一次性资金' : '新馆搬迁/布展等一次性资金（AI 估算）') });
+      });
+    });
+    function sortRows(rows) { return rows.sort(function (a, b) { return String(a['博物馆']).localeCompare(String(b['博物馆']), 'zh') || (a['年份'] - b['年份']) || String(a['指标']).localeCompare(String(b['指标']), 'zh'); }); }
+    aiRows = sortRows(aiRows); originalRows = sortRows(originalRows); oneTimeRows = sortRows(oneTimeRows);
+    var compRows = [2022, 2023, 2024, 2025].map(function (y) {
+      return { '年份': y, '6 家可比馆财政合计(万)': f0(full.comparable6Fiscal[String(y)]), '同比(%)': full.comparable6FiscalYoy[String(y)] == null ? '—' : signedPct(full.comparable6FiscalYoy[String(y)], 1) };
+    });
+    var oneTimeSum = 0;
+    M.forEach(function (m) { m.fiscalHistory.forEach(function (h) { if (h.oneTime) oneTimeSum += h.valueWan; }); });
+
     var dataDict = [
-      ['id', '文本', '馆代码，与历史观众量表关联', '—', '实验三整理'],
-      ['province', '文本', '省份', '—', '实验三 / 民政区划'],
-      ['museum', '文本', '馆名（官方名称）', '—', '海报 / 实验三'],
-      ['region / tier_label', '文本', '区域与分担档次（西部 80/20、中部 60/40、东部 50/50）', '—', 'S01 海报'],
-      ['central_wan', '数值', '中央资金', '万元', 'S01 海报'],
-      ['local_wan', '数值', '地方资金', '万元', 'S01 海报'],
-      ['subsidy_wan', '数值', '每馆补助总额', '万元', 'S01 海报（每馆 500）'],
-      ['visitors_2024_wan', '数值', '2024 年观众量', '万人次', '海报单位补助反推'],
-      ['unit_subsidy_poster', '数值', '海报标注的单位补助', '元/人', 'S01 海报'],
-      ['unitSubsidy', '派生', '单位补助 = 补助 ÷ 观众量', '元/人', '页面计算'],
-      ['visitorShare', '派生', '观众量份额 = 本馆 ÷ 九馆合计', '%', '页面计算'],
-      ['subsidyShare', '派生', '补助份额 = 本馆 ÷ 九馆合计（全量每馆 11.1%）', '%', '页面计算'],
-      ['deviationPp', '派生', '份额偏离 = 观众量份额 − 补助份额', 'pp', '页面计算'],
-      ['centralUnitCost', '派生', '中央资金单位成本 = 中央资金 ÷ 观众量', '元/人', '页面计算'],
-      ['history', '派生', '2019—2023 历史观众量 + 2024 基准值', '万人次', 'S02 / S01']
+      ['id', '文本', '馆代码，与历史观众量、财政拨款表关联', '—', 'S06'],
+      ['province / museum', '文本', '省份、馆名（官方名称）', '—', 'S06 / 平台元数据'],
+      ['region / category', '文本', '区域（西部/中部/东部）与馆类（九省省级馆/扩展重点馆）', '—', '平台分类'],
+      ['comparable6', '布尔', '是否属于 6 家可比馆（陕历博、山西、山东、四川、宁夏、孔子）', '—', 'S07'],
+      ['history', '派生', '2019—2025 单馆观众量序列；每格含数值、数据性质、方法、置信度、参考区间', '万人次', 'S06 / S07'],
+      ['fiscalHistory', '派生', '2019—2025 单馆财政拨款序列；每格含数值、数据性质、方法、置信度、参考区间、一次性标记', '万元', 'S06 / S07'],
+      ['dataNature', '文本', '实测 / 原有推算 / AI估算', '—', 'S06'],
+      ['oneTime', '布尔', '2025 年河南、甘肃、内蒙古财政含一次性资金', '—', 'S07'],
+      ['visitors', '数值', '2025 年观众量（默认年）；由 history 派生', '万人次', 'S06'],
+      ['fiscalWan', '数值', '2025 年一般公共预算财政拨款收入；由 fiscalHistory 派生', '万元', 'S06'],
+      ['unitFiscal', '派生', '单位拨款 = 当年财政拨款 ÷ 当年观众量', '元/人', '页面计算'],
+      ['visitorShareAll / fiscalShare', '派生', '观众量份额 / 财政拨款份额', '%', '页面计算'],
+      ['deviationPp', '派生', '份额偏离 = 观众量份额 − 财政拨款份额', 'pp', '页面计算'],
+      ['yearTotals', '派生', '各年 11 馆合计、AI/原有推算/一次性计数、6 家可比馆合计', '—', '页面计算'],
+      ['alliance', '补充', '2024 年联盟成员馆游客量与政府资助汇总（S03）；不进入主指标', '—', 'S03']
     ];
     var dictRows = dataDict.map(function (r) { return '<tr><td><code>' + esc(r[0]) + '</code></td><td>' + esc(r[1]) + '</td><td>' + esc(r[2]) + '</td><td>' + esc(r[3]) + '</td><td>' + esc(r[4]) + '</td></tr>'; }).join('');
     var sourceRows = SOURCES.map(function (s) { return '<tr><td><b>' + esc(s.id) + '</b></td><td>' + esc(s.title) + '<div class="muted-line">' + esc(s.location) + '</div></td><td>' + esc(s.type) + '</td><td>' + esc(s.usage) + '</td><td>' + esc(s.accessed) + '</td><td>' + esc(s.note) + '</td></tr>'; }).join('');
+
+    function matrix(years, indicator) {
+      var rows = M.map(function (m) {
+        var row = { museum: m.museum, category: m.categoryLabel };
+        years.forEach(function (y) { row['y' + y] = indicator === 'fiscal' ? fiscalQualityOfYear(m, y) : visitorQualityOfYear(m, y); });
+        return row;
+      });
+      var cols = [
+        { key: 'museum', label: '博物馆', sort: function (r) { return r.museum; }, render: function (r) { return esc(r.museum); } },
+        { key: 'category', label: '馆类', sort: function (r) { return r.category; }, render: function (r) { return esc(r.category); } }
+      ];
+      years.forEach(function (y) { cols.push({ key: 'y' + y, label: String(y), sort: function (r) { return r['y' + y]; }, render: function (r) { return natureTag(r['y' + y]); } }); });
+      return renderTable('data_coverage_' + indicator, cols, rows, { defaultKey: 'museum', defaultDir: 'asc' });
+    }
+    var fiscalMatrix = matrix([2019, 2020, 2021, 2022, 2023, 2024, 2025], 'fiscal');
+    var visitorMatrix = matrix([2019, 2020, 2021, 2022, 2023, 2024, 2025], 'visitor');
+
     var tierRows = [
-      ['现行定额造成单位补助差距', '规则可复算：9 馆补助均 500 万元，观众量 81.4—495.1 万；均值 1.98 元/人，极差 6.1 倍', '<span class="tag gain">可直接引用</span>', '作为问题事实与平台出发点；引用时注明 2024 基准年'],
-      ['按观众量重分配可缩小单位补助差距', '规则模拟：w=0→1 时模拟补助向观众量份额收敛；假设观众量为真、补助总额 4,500 万元不变、无行为反应', '<span class="tag need">可直接模拟</span>', '只陈述规则计算结果，不做因果或政策效果判断'],
-      ['宁夏 119.9 万 vs 130.6 万；陕西 +480.3 vs +481 万', '两类数值均见于海报或对话记录，目前无法判定哪套为准', '<span class="tag rich">需先校核</span>', '正式版前由数据提供方确认口径'],
-      ['观众量变化原因、补助的激励效果', 'n=9、单年基准、无对照/外生冲击；2019—2023 仅有趋势参考数据', '<span class="tag flat">不宜据此判断</span>', '需要多年面板与识别策略；当前平台不做推断']
+      ['2025 年 11 馆财政拨款合计 ' + f0(full.yearTotals['2025'].fiscalWan) + ' 万元', '单位拨款 ' + f2(full.minUnitFiscal) + '—' + f2(full.maxUnitFiscal) + ' 元/人，极差 ' + f1(full.unitRatio) + ' 倍；含河南/甘肃/内蒙古一次性资金与 AI 估算', '<span class="tag gain">可直接引用（仅量级）</span>', '不能代表正常年度财力；趋势请用 6 家可比馆'],
+      ['6 家可比馆 2022—2025 财政趋势', '2025 年 ' + f0(full.comparable6Fiscal['2025']) + ' 万元，较 2023 年 ' + signedPct((full.comparable6Fiscal['2025'] / full.comparable6Fiscal['2023'] - 1) * 100, 1) + '；无 AI、无一次性', '<span class="tag gain">可直接引用</span>', '6 家为陕历博、山西、山东、四川、宁夏、孔子'],
+      ['数据完整度 154 / 154 格', '实测 ' + full.dataNatureCounts['实测'] + '、原有推算 ' + full.dataNatureCounts['原有推算'] + '、AI 估算 ' + full.dataNatureCounts['AI估算'], '<span class="tag need">完整但需标注</span>', 'AI 28 格在财政、3 格在客流'],
+      ['按观众量重分配（w=1）的规则模拟', '当前 2025 全量：' + esc(topGain.shortName) + ' ' + signedMg(full.w1[topGain.id].deltaWan, 1) + ' 万元、' + esc(topLoss.shortName) + ' ' + signedMg(full.w1[topLoss.id].deltaWan, 1) + ' 万元', '<span class="tag need">可直接模拟</span>', '假设观众量为真、总额不变、无行为反应'],
+      ['AI 估算用于精确同比/考核/决算', 'AI 估算 31 格，非官方数；置信度中 12、低-中 8、低 11', '<span class="tag loss">禁止</span>', '引用必须标注方法、置信度与参考区间'],
+      ['2025 年一次性资金代表正常财力', '河南、甘肃、内蒙古 3 馆 2025 年一次性资金合计 ' + f0(oneTimeSum) + ' 万元', '<span class="tag loss">禁止</span>', '全量 2025 不宜与正常年份直接比较'],
+      ['观众量变化原因、拨款的激励效果', '财政口径 ' + full.nFiscal + '、观众量 ' + full.n + '；无对照与外生冲击', '<span class="tag flat">不宜据此判断</span>', '需要多年面板与识别策略；当前平台不做因果推断'],
+      ['财政拨款与专项补助、预算数混算', 'S06 是一般公共预算财政拨款收入；S03 是 2024 年联盟汇总，含预算数/专项补助等不同口径', '<span class="tag loss">禁止混算</span>', '主指标只使用 S06；S03 仅作补充核对']
     ];
     var tierHTML = tierRows.map(function (r) { return '<tr><td><b>' + r[0] + '</b></td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td></tr>'; }).join('');
     var linkRows = [
       ['任意图表数据项', '单击', '联动筛选', '同页其他组件（真实筛选重算）', 'museums=…'],
-      ['任意图表数据项', '双击 / tooltip「查看馆详情」', '跳转', '馆详情', 'm=…；筛选保留'],
+      ['任意图表数据项', '双击', '跳转', '馆详情', 'm=…；筛选保留'],
       ['表格馆名', '单击', '跳转', '馆详情', 'm=…；筛选保留'],
       ['总览 · 区域梯队', '单击区域', '下钻', '区域梯队自身（区域 → 馆）', 'drill=west/central/east'],
       ['总览 · 区域梯队', '面包屑「全部区域」', '上钻', '恢复区域合计视图', '清除 drill'],
       ['M4 · w 滑杆', 'input', '重算', '本页增减条、模拟排名与明细表', 'w=0.00—1.00'],
+      ['顶部年份 / 数据性质', '选择', '重算', '全部页面', 'year=2019—2025；nature=all/nonAI/ai'],
+      ['顶部馆类', '选择「6 家可比馆」', '切换', '全部页面', 'category=comparable6'],
       ['总览 · 小倍数 / 馆详情 · 趋势', '调色板图标', '打开样式面板', '折线颜色、线型、线宽、数据点、平滑（实时预览）', '无；保存到 localStorage'],
       ['任意卡片', '放大', '弹层', '同组件放大视图', '无（关闭后恢复）'],
       ['任意卡片', '查看数据', '右侧抽屉', '物理明细 + 导出 CSV', '无'],
@@ -2260,44 +2626,54 @@
       ['全局', 'Esc', '关闭浮层；无浮层时清除联动', '联动筛选 / 区域下钻', '清除 museums、drill']
     ];
     var linkHTML = linkRows.map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td><td><code>' + esc(r[4]) + '</code></td></tr>'; }).join('');
+
     var docs = '';
     docs += '<section class="doc-card"><h3 id="doc-1">1 · 数据字典</h3><p>原始字段只读入 CSV；页面计算字段由 <code>tools/gen_data.py</code> 生成到 <code>site/data/data.js</code>。页面显示做四舍五入，data.js 保留计算精度。</p><div class="table-wrap"><table class="data-table"><thead><tr><th>字段</th><th>类型</th><th>定义 / 公式</th><th>单位</th><th>来源</th></tr></thead><tbody>' + dictRows + '</tbody></table></div></section>';
-    docs += '<section class="doc-card"><h3 id="doc-2">2 · 来源表</h3><p>全部数据来自本地文件，不依赖网络；来源编号与 S01—S04 对应。</p><div class="table-wrap"><table class="data-table"><thead><tr><th>编号</th><th>来源</th><th>类型</th><th>用途</th><th>访问 / 核对日期</th><th>备注</th></tr></thead><tbody>' + sourceRows + '</tbody></table></div></section>';
+    docs += '<section class="doc-card"><h3 id="doc-2">2 · 来源表</h3><p>主数据源为 S06（154 行长表）与 S07（方法/置信度/使用红线）；S01—S05 为历史版本与原始出处。</p><div class="table-wrap"><table class="data-table"><thead><tr><th>编号</th><th>来源</th><th>类型</th><th>用途</th><th>访问 / 核对日期</th><th>备注</th></tr></thead><tbody>' + sourceRows + '</tbody></table></div></section>';
     docs += '<section class="doc-card"><h3 id="doc-3">3 · 公式与复算示例</h3><div class="formula-grid">' +
-      '<div class="formula"><div class="formula-title">单位补助</div><code>单位补助 = 补助总额 ÷ 观众量</code><p>陕西：500 ÷ ' + f1(shaanxi.visitors) + ' = <b>' + f2(shaanxi.unitSubsidy) + '</b> 元/人；青海：500 ÷ ' + f1(qinghai.visitors) + ' = <b>' + f2(qinghai.unitSubsidy) + '</b> 元/人</p></div>' +
-      '<div class="formula"><div class="formula-title">补助份额</div><code>补助份额 = 本馆补助 ÷ 4,500 万元</code><p>500 ÷ 4,500 = <b>' + f1(full.shareEachPct) + '%</b>（每馆均等）</p></div>' +
-      '<div class="formula"><div class="formula-title">份额偏离</div><code>偏离(pp) = 观众量份额 − 补助份额</code><p>陕西：21.8% − 11.1% = <b>+10.7pp</b>；青海：3.6% − 11.1% = <b>−7.5pp</b></p></div>' +
-      '<div class="formula"><div class="formula-title">平均单位补助</div><code>均值 = 补助总额 ÷ 观众量合计</code><p>4,500 ÷ 2,272.7 = <b>' + f2(full.meanUnitSubsidy) + '</b> 元/人</p></div>' +
-      '<div class="formula"><div class="formula-title">中央资金单位成本</div><code>中央成本 = 中央资金 ÷ 观众量</code><p>青海：400 ÷ 81.4 = <b>' + f2(qinghai.centralUnitCost) + '</b>；陕西：400 ÷ 495.1 = <b>' + f2(shaanxi.centralUnitCost) + '</b> 元/人</p></div>' +
-      '<div class="formula"><div class="formula-title">重分配模拟</div><code>新补助(w) = 500×(1−w) + 4,500×w×观众量份额</code><p>w=1 时陕西：4,500 × ' + f1(shaanxi.visitorShare) + '% = ' + f1(shaanxi.visitors * 4500 / 2272.7) + ' 万元 → <b>+480.3 万元（+96.1%）</b></p></div>' +
+      '<div class="formula"><div class="formula-title">单位拨款</div><code>单位拨款 = 当年财政拨款 ÷ 当年观众量</code><p>陕西 2025：' + f0(shaanxi.fiscalWan) + ' ÷ ' + f1(shaanxi.visitors) + ' = <b>' + f2(shaanxi.unitFiscal) + '</b> 元/人；河南 2025：' + f0(henan.fiscalWan) + ' ÷ ' + f1(henan.visitors) + ' = <b>' + f2(henan.unitFiscal) + '</b> 元/人（含一次性资金，仅量级）</p></div>' +
+      '<div class="formula"><div class="formula-title">财政拨款份额</div><code>财政拨款份额 = 本馆财政拨款 ÷ ' + f0(full.totalFiscalWan) + ' 万元</code><p>河南：' + f0(henan.fiscalWan) + ' ÷ ' + f0(full.totalFiscalWan) + ' = <b>' + f1(henan.fiscalShare) + '%</b>；陕西：<b>' + f1(shaanxi.fiscalShare) + '%</b></p></div>' +
+      '<div class="formula"><div class="formula-title">份额偏离</div><code>偏离(pp) = 观众量份额 − 财政拨款份额</code><p>河南：' + f1(henan.visitorShare) + '% − ' + f1(henan.fiscalShare) + '% = <b>' + pp(henan.deviationPp) + '</b>；陕西：' + f1(shaanxi.visitorShare) + '% − ' + f1(shaanxi.fiscalShare) + '% = <b>' + pp(shaanxi.deviationPp) + '</b></p></div>' +
+      '<div class="formula"><div class="formula-title">平均单位拨款</div><code>均值 = 财政拨款合计 ÷ 观众量合计</code><p>' + f0(full.totalFiscalWan) + ' ÷ ' + f1(full.totalVisitorsWan) + ' = <b>' + f2(full.meanUnitFiscal) + '</b> 元/人（2025 全量含一次性/AI）</p></div>' +
+      '<div class="formula"><div class="formula-title">6 家可比馆</div><code>2025 财政合计 = 6 家馆 2025 年财政之和</code><p>' + f0(full.comparable6Fiscal['2025']) + ' 万元；较 2023 年 <b>' + signedPct((full.comparable6Fiscal['2025'] / full.comparable6Fiscal['2023'] - 1) * 100, 1) + '</b>，较 2022 年 ' + signedPct((full.comparable6Fiscal['2025'] / full.comparable6Fiscal['2022'] - 1) * 100, 1) + '；2022—2025 无 AI、无一次性</p></div>' +
+      '<div class="formula"><div class="formula-title">重分配模拟</div><code>新拨款(w) = 现行拨款×(1−w) + 总额×w×观众量份额</code><p>w=1 时' + esc(topGain.shortName) + '：' + signedMg(full.w1[topGain.id].deltaWan, 1) + ' 万元（' + signedPct(full.w1[topGain.id].deltaPct, 1) + '）；' + esc(topLoss.shortName) + '：' + signedMg(full.w1[topLoss.id].deltaWan, 1) + ' 万元（' + signedPct(full.w1[topLoss.id].deltaPct, 1) + '）</p></div>' +
       '</div></section>';
-    docs += '<section class="doc-card"><h3 id="doc-4">4 · 清洗记录与口径处理</h3><ul class="doc-list">' +
-      '<li><b>2026-12-16 范围确认</b>：只做 9 家省级馆、2024 基准年；45 馆全景与地图不在本平台范围。</li>' +
-      '<li><b>2024 观众量</b>：由海报单位补助反推（500 万 ÷ 元/人），保留 1 位小数；陕西取 495.1 万，使 9 馆合计闭合 2,272.7 万。</li>' +
-      '<li><b>宁夏口径</b>：海报提示 130.6 万（2025 年度答卷反算），但 4.17 元/人对应 119.9 万；试用版沿用 119.9 万，与海报图表自洽，待确认。</li>' +
-      '<li><b>历史观众量</b>：2019—2023 复用实验三清洗件（S02；本机取自《45家博物馆数据》九家省级馆逐年值），仅用于小倍数与馆详情趋势，不参与补助、份额与模拟。</li>' +
-      '<li><b>补助与分担</b>：每馆 500 万元；中央/地方 = 400/100（西部）、300/200（中部）、250/250（东部）。</li>' +
-      '<li><b>分类阈值</b>：显著偏离 = 基准份额 × 50%（全量 5.55pp，页面显示 5.5pp）；基本持平 = 基准份额 × 2%（全量 0.22pp，M2 中甘肃判平）；模拟增减 |Δ| &lt; 10 万元记基本持平（M4 中甘肃 −5.0 万判平）。</li>' +
-      '<li><b>2023→2024 涨跌</b>：两段观众量口径可能不一致，只作趋势参考，不据此推断政策效果。</li>' +
-      '<li><b>取整</b>：页面展示做四舍五入，合计值由未取整数计算后再展示；个别分项相加与合计可能有 0.1 的显示尾差。</li>' +
-      '</ul></section>';
-    docs += '<section class="doc-card"><h3 id="doc-5">5 · 实施判断三档表</h3><p>把“事实、模拟、待校核、不可判定”分开，避免把规则模拟读成因果结论。</p><div class="table-wrap"><table class="data-table"><thead><tr><th>判断</th><th>证据 / 依据</th><th>档位</th><th>使用建议</th></tr></thead><tbody>' + tierHTML + '</tbody></table></div></section>';
+    docs += '<section class="doc-card"><h3 id="doc-4">4 · 数据性质覆盖矩阵</h3><p>11 馆 × 7 年 × 2 指标 = 154 格全补全：实测 ' + full.dataNatureCounts['实测'] + '、原有推算 ' + full.dataNatureCounts['原有推算'] + '、AI 估算 ' + full.dataNatureCounts['AI估算'] + '。AI 估算中财政 ' + full.dataNatureByIndicator.fiscal['AI估算'] + ' 格、客流 ' + full.dataNatureByIndicator.visitors['AI估算'] + ' 格。</p>' +
+      '<h4 class="doc-subhead">财政拨款数据性质矩阵（2019—2025）</h4><div class="table-wrap">' + fiscalMatrix + '</div>' +
+      '<h4 class="doc-subhead">观众量数据性质矩阵（2019—2025）</h4><div class="table-wrap">' + visitorMatrix + '</div>' +
+      '<ul class="doc-list">' +
+      '<li><b>数据性质</b>：实测 / 原有推算 / AI估算；AI 估算 31 格、原有推算 6 格。AI 估算必须标注，不得用于精确同比、考核或决算引用。</li>' +
+      '<li><b>2025 年一次性资金</b>：河南（137,185.52 万元）、甘肃（19,872.96 万元）、内蒙古（28,242.02 万元，AI 估算）含一次性项目，不能代表正常年度财力。</li>' +
+      '<li><b>2025 年 AI 估算</b>：财政 1 馆（内蒙古）、客流 3 馆（山西、四川、孔子）；2024 年宁夏客流采用 120 万原有推算（本版替代上一版 125 万存疑值）。</li>' +
+      '<li><b>6 家可比馆</b>：陕历博、山西、山东、四川、宁夏、孔子；2022—2025 财政无 AI、无一次性，是本表唯一可作趋势读数的口径。</li>' +
+      '<li><b>阈值</b>：显著偏离 |偏离| ≥ 3pp；基本持平 |偏离| ≤ 0.5pp；模拟增减 |Δ| < 10 万元记为基本持平（经验阈值）。</li>' +
+      '</ul>' +
+      '<h4 class="doc-subhead">AI 估算清单（31 格）</h4><details class="doc-details"><summary>展开：AI 估算 31 格（博物馆 / 年份 / 指标 / 数值 / 方法 / 置信度 / 参考区间）</summary>' + simpleTable(aiRows) + '</details>' +
+      '<h4 class="doc-subhead">原有推算清单（6 格）</h4><details class="doc-details"><summary>展开：原有推算 6 格</summary>' + simpleTable(originalRows) + '</details>' +
+      '<h4 class="doc-subhead">2025 年一次性资金清单（3 馆）</h4>' + simpleTable(oneTimeRows) +
+      '<h4 class="doc-subhead">6 家可比馆财政合计（2022—2025）</h4>' + simpleTable(compRows) +
+      '</section>';
+    docs += '<section class="doc-card"><h3 id="doc-5">5 · 实施判断三档表</h3><p>把“事实、模拟、需注明、不可判定、禁止”分开，避免把规则模拟读成因果结论。</p><div class="table-wrap"><table class="data-table"><thead><tr><th>判断</th><th>证据 / 依据</th><th>档位</th><th>使用建议</th></tr></thead><tbody>' + tierHTML + '</tbody></table></div></section>';
     docs += '<section class="doc-card"><h3 id="doc-6">6 · 联动配置表（FineBI 式交互）</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>来源组件</th><th>事件</th><th>动作</th><th>目标</th><th>状态 / URL</th></tr></thead><tbody>' + linkHTML + '</tbody></table></div></section>';
     docs += '<section class="doc-card"><h3 id="doc-7">7 · 已知偏差与风险</h3><ul class="doc-list">' +
-      '<li><b>样本范围</b>：平台只做 9 家省级馆，与实验文档“45 家、≥10 家馆藏”不符；以海报“样本选择”说明理由（9 家省级馆是免费开放补助政策的核心对象，45 馆可作后续扩展）。</li>' +
-      '<li><b>观众量为反推值</b>：除宁夏外由海报单位补助反推，反推值的舍入误差会影响单位补助与排名，正式版应替换为馆级明细数据。</li>' +
-      '<li><b>宁夏</b>：119.9 万与海报提示的 130.6 万存在口径差异，当前沿用 119.9 万。</li>' +
-      '<li><b>陕西 w=1</b>：精确份额计算为 +480.3 万，海报按 21.8% 份额记 +481 万；页面显示 +480.3 万，正式版可改。</li>' +
-      '<li><b>年份覆盖</b>：补助、份额与模拟为单年 2024；2019—2023 只作趋势参考；2024 观众量来自海报，不等同于馆方年终统计口径。</li>' +
-      '<li><b>未做地图</b>：海报平台形态未列地图，9 馆每省 1 家，信息与排名条重复。</li>' +
-      '<li><b>不做因果推断</b>：n=9、单年基准，无对照与外生冲击；只报规则计算与相关关系。</li>' +
+      '<li><b>AI 估算 31 格</b>：财政 28 格、客流 3 格；无“高”置信格（中 12、低-中 8、低 11）。引用时保留方法、置信度与参考区间。</li>' +
+      '<li><b>2025 年一次性资金</b>：河南、甘肃、内蒙古；全量 2025 年财政合计 ' + f0(full.yearTotals['2025'].fiscalWan) + ' 万元，不能代表正常年度财力。</li>' +
+      '<li><b>2024 年宁夏观众量</b>：本版 S06 采用 120 万原有推算，替代上一版 125 万存疑值；2025 年宁夏 130.6 万为实测。</li>' +
+      '<li><b>年末 AI 客流</b>：2025 年山西、四川、孔子客流为 AI 估算；对应单位拨款与份额受其影响。</li>' +
+      '<li><b>口径红线</b>：S03 联盟汇总含预算数、决算数、专项补助等不同口径，与 S06 主指标不可相加、相除或拼接；平台只用 S03 做补充核对。</li>' +
+      '<li><b>样本与推断</b>：11 馆、2019—2025；无对照与外生冲击，只做规则计算与相关描述，不做因果推断。</li>' +
+      '<li><b>未做地图</b>：11 馆覆盖 9 省，地图信息与排名条重复，暂不做地图。</li>' +
       '</ul></section>';
-    docs += '<section class="doc-card"><h3 id="doc-8">8 · 可复现性与文件清单</h3><p>纯静态离线页面：双击 <code>site/index.html</code> 即可打开，无需服务器或网络。数据链：CSV → <code>tools/gen_data.py</code> → <code>site/data/data.js</code>；独立校验：<code>tools/validate.py</code>。</p>' +
-      '<pre class="code-block">python tools/gen_data.py\npython tools/validate.py</pre>' +
-      '<p>校验结果：<b>48 项全部 PASS</b>（详见 <code>VERIFY.md</code>）；结构完整性另行检查。当前数据生成日期：' + esc(full.generatedAt) + '；平台版本：' + esc(full.version) + '。</p>' +
-      '<ul class="doc-list"><li><code>site/index.html</code> — 平台入口（标题栏、过滤组件行、7 页渲染）</li><li><code>site/assets/app.js</code> — 路由、状态、7 页渲染、联动 / 跳转 / 钻取 / 组件工具</li><li><code>site/assets/styles.css</code> — 现代浅色数据看板样式与响应式</li><li><code>site/assets/echarts.min.js</code> — 本地 ECharts 5.5.1（约 1.0 MB）</li><li><code>site/data/*.csv</code>、<code>data.js</code> — 清洗数据、历史观众量、来源表、页面内嵌数据</li><li><code>tools/gen_data.py</code>、<code>tools/validate.py</code> — 数据构建与 48 项独立复算</li><li><code>README.md</code>、<code>VERIFY.md</code> — 运行说明与校验输出</li></ul></section>';
-    docs += '<section class="doc-card subtle"><h3>待确认事项（正式版定稿前）</h3><ol class="doc-list"><li>9 馆明细数据文件（2024 观众量、补助标准与中央/地方分担逐馆值、来源 URL 与访问日期；有 2022—2025、开放天数、临展、馆舍、馆藏更好）。</li><li>宁夏观众量口径：119.9 万还是 130.6 万。</li><li>陕西 w=1 显示值：+480.3 万（精确）还是 +481 万（对齐海报）。</li><li>6 馆实际到馆额是否在馆详情作校核字段展示。</li><li>数据年份覆盖（单年 2024 还是 2022—2025 多年）。</li><li>是否需要在线发布链接（默认仅离线版本）。</li><li>确认 “fin bi” 即帆软 FineBI 6.x。</li></ol></section>';
-    return pageHead('DATA & METHOD', '数据说明', '数据字典、来源、公式复算、清洗记录、实施判断三档表与联动配置。', '<span class="scope-pill">数据基准 2024 · 9 馆</span>') +
+    docs += '<section class="doc-card"><h3 id="doc-8">8 · 补充资料：2024 年联盟成员馆汇总（S03，历史）</h3><p>以下两表为用户提供的 2024 年联盟成员馆汇总原文（共 19 家游客量、16 家政府资助/财政数据），仅作历史补充核对；预算、决算、专项补助口径不同，<b>未与 S06 主指标混算</b>。</p>' +
+      '<details class="doc-details"><summary>展开：2024 年联盟成员馆游客量（19 行）</summary>' + simpleTable(ALLIANCE.visitors) + '</details>' +
+      '<details class="doc-details"><summary>展开：2024 年联盟成员馆政府资助 / 财政数据（16 行）</summary>' + simpleTable(ALLIANCE.funding) + '</details>' +
+      '</section>';
+    docs += '<section class="doc-card"><h3 id="doc-9">9 · 可复现性与文件清单</h3><p>纯静态离线页面：双击 <code>site/index.html</code> 即可打开，无需服务器或网络。数据链：用户报表 → <code>tools/import_reports.py</code> → CSV → <code>tools/gen_data.py</code> → <code>site/data/data.js</code>；独立校验：<code>tools/validate.py</code>。</p>' +
+      '<pre class="code-block">python tools/import_reports.py\npython tools/gen_data.py\npython tools/validate.py</pre>' +
+      '<p>校验结果见 <code>VERIFY.md</code>；当前数据生成日期：' + esc(full.generatedAt) + '；平台版本：' + esc(full.version) + '。</p>' +
+      '<ul class="doc-list"><li><code>site/index.html</code> — 平台入口</li><li><code>site/assets/app.js</code> — 路由、状态、9 页渲染、年份/数据性质筛选、联动 / 跳转 / 钻取 / 组件工具、报告导出</li><li><code>site/assets/styles.css</code> — 样式与响应式</li><li><code>site/assets/echarts.min.js</code> — 本地 ECharts 5.5.1（约 1.0 MB）</li><li><code>site/assets/xlsx.full.min.js</code> — 本地 SheetJS CE 0.20.3</li><li><code>site/data/*.csv</code>、<code>data.js</code> — 2019—2025 面板、来源表、联盟补充表与页面内嵌数据</li><li><code>tools/import_reports.py</code>、<code>gen_data.py</code>、<code>validate.py</code> — 报表导入、数据构建与独立复算</li><li><code>raw/</code> — 用户提供的 2025 面板、总览、历史版本与实验三工作簿</li></ul></section>';
+    docs += '<section class="doc-card subtle"><h3>待确认事项（正式版定稿前）</h3><ol class="doc-list"><li>用官方决算替换 31 格 AI 估算，尤其是 2025 年内蒙古财政与 2025 年山西/四川/孔子客流。</li><li>2025 年河南、甘肃、内蒙古一次性资金的官方项目构成与金额拆分。</li><li>2026 年预算（内蒙古 2026 年年初预算 9,018.59 万元已见于 S07）是否纳入下一版 2026 年面板。</li><li>6 家可比馆是否作为长期趋势口径固定；如需扩展，请给出新增馆及 2022—2025 无 AI/无一次性证明。</li><li>2024 年宁夏观众量 120 万是否可替换为官方决算数；上一版 125 万存疑值已在本版弃用。</li><li>2024 年联盟汇总（S03）的预算数、决算数、专项补助口径是否统一。</li></ol></section>';
+    return pageHead('DATA & METHOD', '数据说明', '数据字典、来源、公式复算、数据性质覆盖矩阵、AI/原有推算清单、一次性资金、6 家可比馆与补充资料。', '<span class="scope-pill">数据基准 2019—2025 · 11 馆 × 7 年 × 2 指标</span>') +
       '<div class="doc-stack">' + docs + '</div>';
   }
 
@@ -2444,12 +2820,21 @@
     }
   }
   function reportScopeChips(scope) {
-    var chips = ['<span class="r-chip">当前范围：<b>' + scope.length + ' / 9 馆</b></span>'];
+    var S = computeScope(scope, 1);
+    var nFiscal = S ? S.n : 0;
+    var ai = S ? S.rows.filter(function (r) { return r.m.hasAI; }).length : 0;
+    var ot = S ? S.rows.filter(function (r) { return r.m.oneTime; }).length : 0;
+    var chips = ['<span class="r-chip">年份：<b>' + state.year + ' 年</b></span>',
+      '<span class="r-chip">当前范围：<b>' + scope.length + ' / ' + META.n + ' 馆</b></span>',
+      '<span class="r-chip">财政口径：<b>' + nFiscal + ' 馆</b></span>'];
+    if (state.nature !== 'all') chips.push('<span class="r-chip">数据性质：<b>' + (state.nature === 'nonAI' ? '实测+原有推算' : '仅AI估算') + '</b></span>');
     if (state.region !== 'all') chips.push('<span class="r-chip">区域：<b>' + esc(REGION_META[state.region].label) + '</b></span>');
-    if (state.tier !== 'all') {
-      var t = TIER_OPTIONS.filter(function (x) { return x.key === state.tier; })[0];
-      chips.push('<span class="r-chip">分担档次：<b>' + esc(t ? t.label : state.tier) + '</b></span>');
+    if (state.category !== 'all') {
+      var t = CATEGORY_OPTIONS.filter(function (x) { return x.key === state.category; })[0];
+      chips.push('<span class="r-chip">馆类：<b>' + esc(t ? t.label : state.category) + '</b></span>');
     }
+    if (ai) chips.push('<span class="r-chip">含 AI：<b>' + ai + ' 馆年</b></span>');
+    if (ot) chips.push('<span class="r-chip">含一次性：<b>' + ot + ' 馆</b></span>');
     if (state.museums.length) {
       var names = state.museums.map(function (id) { return byId[id] ? byId[id].museum : id; });
       var label = names.length <= 3 ? names.join('、') : names.slice(0, 3).join('、') + ' 等 ' + names.length + ' 馆';
@@ -2462,21 +2847,29 @@
     if (!S) return '';
     var w = Math.min(1, Math.max(0, Number(state.w) || 0));
     var Ssim = computeScope(scope, w);
-    var rowsByUnit = sortedRows(S.rows, 'unitSubsidy', 'desc');
+    var rowsByUnit = sortedRows(S.rows, 'unitFiscal', 'desc');
     var rowsByDev = sortedRows(S.rows, 'dev', 'desc');
     var maxR = rowsByUnit[0], minR = rowsByUnit[rowsByUnit.length - 1];
     var maxDev = rowsByDev[0], minDev = rowsByDev[rowsByDev.length - 1];
+    var changeRows = fiscalChangeRows(S.rows, state.year);
+    var changeTopGain = changeRows.reduce(function (a, b) { return b.delta > a.delta ? b : a; });
+    var changeTopLoss = changeRows.reduce(function (a, b) { return b.delta < a.delta ? b : a; });
+    var totalPrev = sum(changeRows, function (r) { return r.fPrev; });
+    var totalCur = sum(changeRows, function (r) { return r.fCur; });
+    var totalTwoBack = sum(changeRows, function (r) { return fiscalOfYear(r.m, state.year - 2) || 0; });
+    var compRows = yearMuseums(2025).filter(function (m) { return m.comparable6; }).map(function (m) { return { m: m }; });
+    var compYoy2023 = (META.comparable6Fiscal['2025'] / META.comparable6Fiscal['2023'] - 1) * 100;
     var maxGain = Ssim.rows.reduce(function (a, b) { return b.delta > a.delta ? b : a; });
     var maxLoss = Ssim.rows.reduce(function (a, b) { return b.delta < a.delta ? b : a; });
     var gainShow = maxGain.delta > 0.05, lossShow = maxLoss.delta < -0.05;
+    var equalDev = S.rows.reduce(function (a, r) { return a + Math.abs(r.vShare - S.baseShare); }, 0);
     var hasImp = importState.hasData && importState.rows.length > 0;
-    var importRows = hasImp ? sortedRows(importState.rows.slice(), 'unitSubsidy', 'desc') : [];
+    var importRows = hasImp ? sortedRows(importState.rows.slice(), 'unitFiscal', 'desc') : [];
     var impTotalV = hasImp ? sum(importRows, function (r) { return r.visitors; }) : 0;
-    var impTotalS = hasImp ? sum(importRows, function (r) { return r.subsidy; }) : 0;
-    var impMean = impTotalV ? impTotalS / impTotalV : 0;
-    var impDiff = META.meanUnitSubsidy ? (impMean / META.meanUnitSubsidy - 1) * 100 : 0;
-    var impAbove = hasImp ? importRows.filter(function (r) { return r.unitSubsidy > META.meanUnitSubsidy; }).length : 0;
-    var impEst = hasImp ? importRows.filter(function (r) { return r.origin === 'estimate'; }).length : 0;
+    var impTotalFiscal = hasImp ? sum(importRows, function (r) { return r.subsidy; }) : 0;
+    var impMean = impTotalV ? impTotalFiscal / impTotalV : 0;
+    var impDiff = platformYearStats().meanUnit ? (impMean / platformYearStats().meanUnit - 1) * 100 : 0;
+    var impAbove = hasImp ? importRows.filter(function (r) { return r.unitFiscal > platformYearStats().meanUnit; }).length : 0;
     var now = reportNow();
     var figNo = 0;
     function fig(option, height, caption, note) {
@@ -2488,163 +2881,174 @@
       return '<section class="r-section" id="' + id + '"><div class="r-sec-head"><div class="r-sec-num">' + num + '</div><div><h2>' + title + '</h2>' + (lead ? '<p>' + lead + '</p>' : '') + '</div></div>' + body + '</section>';
     }
     var regionAgg = ['west', 'central', 'east'].map(function (key) {
-      var list = scope.filter(function (m) { return m.regionKey === key; });
+      var list = fiscalMuseums(scope).filter(function (m) { return m.regionKey === key; });
       if (!list.length) return null;
       var v = sum(list, function (m) { return m.visitors; });
-      var sub = sum(list, function (m) { return m.subsidyWan; });
-      return { key: key, label: REGION_META[key].label, count: list.length, visitors: v, subsidy: sub, unit: sub / v };
+      var f = sum(list, function (m) { return m.fiscalWan; });
+      return { key: key, label: REGION_META[key].label, count: list.length, visitors: v, fiscal: f, unit: f / v };
     }).filter(Boolean);
 
     var findings = [];
-    findings.push('现行 <b>500 万元/馆</b>定额下，' + (S.n === 9 ? '9 家省级馆' : '当前范围 ' + S.n + ' 馆') + '单位补助均值 <b>' + f2(S.meanUnit) + '</b> 元/人：最高 <b>' + esc(maxR.m.shortName) + ' ' + f2(maxR.unitSubsidy) + '</b>，最低 <b>' + esc(minR.m.shortName) + ' ' + f2(minR.unitSubsidy) + '</b>，极差 <b>' + f1(S.unitRange) + ' 倍</b>。');
-    findings.push('份额错配：<b>' + S.needCount + ' 馆偏不足</b>（观众量份额高于补助份额）、<b>' + S.richCount + ' 馆偏富余</b>、<b>' + S.flatCount + ' 馆基本持平</b>；偏离绝对值合计 <b>' + f1(S.absDevSum) + 'pp</b>，最大正偏离为 <b>' + esc(maxDev.m.shortName) + ' ' + pp(maxDev.dev) + '</b>，最大负偏离为 <b>' + esc(minDev.m.shortName) + ' ' + pp(minDev.dev) + '</b>。');
-    findings.push('分档分担不改变每馆 500 万元总额：当前范围中央资金 <b>' + f0(S.centralTotal) + ' 万元</b>（占 ' + f1(S.centralTotal / S.totalSub * 100) + '%）、地方资金 <b>' + f0(S.localTotal) + ' 万元</b>；分档只改变出资结构，不缓解错配。');
-    findings.push('重分配模拟 <b>w = ' + w.toFixed(2) + '</b>：补助总额维持 <b>' + f0(Ssim.totalSub) + ' 万元</b>；<b>' + Ssim.gainCount + ' 增 · ' + Ssim.lossCount + ' 减 · ' + Ssim.simFlatCount + ' 平</b>' + (gainShow ? '；最大增补 ' + esc(maxGain.m.shortName) + ' ' + signedMg(maxGain.delta, 1) + ' 万元' : '') + (lossShow ? '，最大核减 ' + esc(maxLoss.m.shortName) + ' ' + signedMg(maxLoss.delta, 1) + ' 万元' : '') + '。');
-    if (hasImp) findings.push('导入对比：本次导入 <b>' + importRows.length + '</b> 家外部馆，单位补助均值 <b>' + f2(impMean) + '</b> 元/人，较平台均值 ' + (impDiff >= 0 ? '高 ' : '低 ') + f1(Math.abs(impDiff)) + '%；<b>' + impAbove + ' / ' + importRows.length + '</b> 家高于平台均值' + (impEst ? '；其中 ' + impEst + ' 家补助为按 500 万元估算' : '') + '。');
+    var aiCount = S.rows.filter(function (r) { return r.m.hasAI; }).length;
+    var otCount = S.rows.filter(function (r) { return r.m.oneTime; }).length;
+    findings.push(state.year + ' 年当前范围 <b>' + S.n + ' 馆</b>财政拨款合计 <b>' + f0(S.totalFiscal) + ' 万元</b>，单位拨款均值 <b>' + f2(S.meanUnit) + '</b> 元/人：最高 <b>' + esc(maxR.m.shortName) + ' ' + f2(maxR.unitFiscal) + '</b>，最低 <b>' + esc(minR.m.shortName) + ' ' + f2(minR.unitFiscal) + '</b>，极差 <b>' + f1(S.unitRange) + ' 倍</b>；含 AI 估算 ' + aiCount + ' 馆年、一次性资金 ' + otCount + ' 馆。');
+    findings.push('份额偏离：<b>' + S.needCount + ' 馆相对拨款不足</b>、<b>' + S.richCount + ' 馆相对拨款富余</b>、<b>' + S.flatCount + ' 馆基本持平</b>；偏离绝对值合计 <b>' + f1(S.absDevSum) + 'pp</b>；按馆均分反事实为 <b>' + f1(equalDev) + 'pp</b>。全量 2025 含一次性资金，偏离不能直接作趋势解读；6 家可比馆为唯一趋势口径。');
+    findings.push('年度变化：当前范围 ' + changeRows.length + ' 馆 ' + (state.year - 1) + ' 年 <b>' + f0(totalPrev) + '</b> → ' + state.year + ' 年 <b>' + f0(totalCur) + ' 万元</b>；本年度最大增量 <b>' + esc(changeTopGain.museum) + ' ' + signedMg(changeTopGain.delta, 1) + '</b>，最大减量 <b>' + esc(changeTopLoss.museum) + ' ' + signedMg(changeTopLoss.delta, 1) + '</b>。6 家可比馆 2025 年 ' + f0(META.comparable6Fiscal['2025']) + ' 万元，较 2023 年 ' + signedPct(compYoy2023, 1) + '。');
+    findings.push('重分配模拟 <b>w = ' + w.toFixed(2) + '</b>：财政拨款总额维持 <b>' + f0(Ssim.totalFiscal) + ' 万元</b>；<b>' + Ssim.gainCount + ' 增 · ' + Ssim.lossCount + ' 减 · ' + Ssim.simFlatCount + ' 平</b>' + (gainShow ? '；最大增补 ' + esc(maxGain.m.shortName) + ' ' + signedMg(maxGain.delta, 1) + ' 万元' : '') + (lossShow ? '，最大核减 ' + esc(maxLoss.m.shortName) + ' ' + signedMg(maxLoss.delta, 1) + ' 万元' : '') + '。');
+    if (hasImp) findings.push('导入对比：本次导入 <b>' + importRows.length + '</b> 家外部馆，单位拨款均值 <b>' + f2(impMean) + '</b> 元/人，较平台均值 ' + (impDiff >= 0 ? '高 ' : '低 ') + f1(Math.abs(impDiff)) + '%；<b>' + impAbove + ' / ' + importRows.length + '</b> 家高于平台均值。');
 
     var kpis = '<div class="r-kpis">' +
-      '<div class="r-kpi"><div class="l">补助总额</div><div class="v">' + f0(S.totalSub) + ' <small>万元</small></div><div class="s">' + S.n + ' 馆 · 每馆 500 万元定额</div></div>' +
-      '<div class="r-kpi"><div class="l">2024 观众量合计</div><div class="v">' + f1(S.totalV) + ' <small>万人次</small></div><div class="s">当前范围 ' + S.n + ' 馆合计</div></div>' +
-      '<div class="r-kpi"><div class="l">单位补助均值</div><div class="v">' + f2(S.meanUnit) + ' <small>元/人</small></div><div class="s">补助总额 ÷ 观众量合计</div></div>' +
-      '<div class="r-kpi"><div class="l">单位补助极差</div><div class="v">' + f1(S.unitRange) + ' <small>倍</small></div><div class="s">最高 ' + f2(maxR.unitSubsidy) + ' · 最低 ' + f2(minR.unitSubsidy) + '</div></div>' +
+      '<div class="r-kpi"><div class="l">财政拨款合计</div><div class="v">' + f0(S.totalFiscal) + ' <small>万元</small></div><div class="s">' + S.n + ' 馆 · ' + state.year + ' 年 · 含 AI ' + aiCount + ' 馆年 / 一次性 ' + otCount + ' 馆</div></div>' +
+      '<div class="r-kpi"><div class="l">' + state.year + ' 观众量合计</div><div class="v">' + f1(S.totalV) + ' <small>万人次</small></div><div class="s">当前范围 ' + S.n + ' 馆</div></div>' +
+      '<div class="r-kpi"><div class="l">单位拨款均值</div><div class="v">' + f2(S.meanUnit) + ' <small>元/人</small></div><div class="s">财政拨款 ÷ 观众量</div></div>' +
+      '<div class="r-kpi"><div class="l">单位拨款极差</div><div class="v">' + f1(S.unitRange) + ' <small>倍</small></div><div class="s">最高 ' + f2(maxR.unitFiscal) + ' · 最低 ' + f2(minR.unitFiscal) + '</div></div>' +
       '</div>';
     var findingsHTML = '<ol class="r-findings">' + findings.map(function (x, i) { return '<li><span class="n">' + (i + 1) + '</span><div>' + x + '</div></li>'; }).join('') + '</ol>';
 
-    var regionRows = regionAgg.map(function (a) { return [reportTag(a.label, a.key), String(a.count), f1(a.visitors), f0(a.subsidy), f2(a.unit)]; });
-    var regionTable = reportTable(['区域', '馆数', '观众量（万）', '补助（万）', '单位补助（元/人）'], [1, 2, 3, 4], regionRows);
-    var smMuseums = M.filter(function (m) { return scope.indexOf(m) >= 0; });
+    var regionRows = regionAgg.map(function (a) { return [reportTag(a.label, a.key), String(a.count), f1(a.visitors), f0(a.fiscal), f2(a.unit)]; });
+    var regionTable = reportTable(['区域', '馆数', '观众量（万）', '财政拨款（万）', '单位拨款（元/人）'], [1, 2, 3, 4], regionRows);
+    var smMuseums = scope.slice();
     var smHTML = '<div class="r-sm-grid">' + smMuseums.map(function (m) {
       var url = renderReportChart(miniOption(m, REGION_META[m.regionKey].color, true), 330, 165);
-      return '<div class="r-sm-card"><div class="r-sm-head"><i style="background:' + REGION_META[m.regionKey].color + '"></i>' + esc(m.shortName) + '<span>2024：' + f1(m.visitors) + ' 万</span></div><img src="' + esc(url) + '" alt="' + esc(m.museum) + '观众量趋势"></div>';
+      return '<div class="r-sm-card"><div class="r-sm-head"><i style="background:' + REGION_META[m.regionKey].color + '"></i>' + esc(m.shortName) + '<span>' + state.year + '：' + f1(m.visitors) + ' 万</span></div><img src="' + esc(url) + '" alt="' + esc(m.museum) + '观众量趋势"></div>';
     }).join('') + '</div>';
     figNo++;
-    var smFigure = '<figure class="r-figure">' + smHTML + '<figcaption><b>图 ' + figNo + '　当前范围 ' + smMuseums.length + ' 馆观众量小倍数（2019—2024）</b>　每馆一条折线；2024 为海报基准年，2019—2023 仅历史参考。</figcaption></figure>';
+    var smFigure = '<figure class="r-figure">' + smHTML + '<figcaption><b>图 ' + figNo + '　当前范围 ' + smMuseums.length + ' 馆观众量小倍数（2019—2025）</b>　每馆一条折线；统一纵轴 0—1,200 万人次；大点 = ' + state.year + ' 年。</figcaption></figure>';
 
-    var sec01 = sec('sec-01', '01', '总体格局：差距与错配', '先看总体：每馆 500 万元定额下，单位补助与观众量呈反向关系；并观察 9 馆观众量的年度走势。',
+    var sec01 = sec('sec-01', '01', '总体格局：财政拨款与观众量', state.year + ' 年当前范围 ' + S.n + ' 馆；含 AI 估算 ' + aiCount + ' 馆年、一次性资金 ' + otCount + ' 馆；并观察 11 馆 2019—2025 年观众量走势。',
       kpis + '<h3 class="r-subhead">核心发现</h3>' + findingsHTML +
-      '<h3 class="r-subhead">单位补助与观众量</h3>' +
-      fig(optRank(rowsByUnit, S), 350, '单位补助排名（2024 基准年）', '虚线为当前范围均值 ' + f2(S.meanUnit) + ' 元/人；最高 ' + maxR.m.shortName + ' ' + f2(maxR.unitSubsidy) + '，最低 ' + minR.m.shortName + ' ' + f2(minR.unitSubsidy) + '。') +
-      fig(optScatter(S.rows, S), 350, '观众量 × 单位补助', '圆点按区域着色；虚线为均值 ' + f2(S.meanUnit) + ' 元/人；单位补助 = 500 万元 ÷ 观众量。') +
+      '<h3 class="r-subhead">单位拨款与观众量</h3>' +
+      fig(optRank(rowsByUnit, S), 350, '单位拨款排名（' + state.year + ' 年财政口径）', '虚线为当前范围均值 ' + f2(S.meanUnit) + ' 元/人；最高 ' + maxR.m.shortName + ' ' + f2(maxR.unitFiscal) + '，最低 ' + minR.m.shortName + ' ' + f2(minR.unitFiscal) + '。') +
+      fig(optScatter(S.rows, S), 350, '观众量 × 单位拨款', '圆点按区域着色；虚线为均值 ' + f2(S.meanUnit) + ' 元/人；单位拨款 = 财政拨款 ÷ 观众量。') +
       '<h3 class="r-subhead">区域梯队</h3>' + regionTable +
-      '<h3 class="r-subhead">观众量趋势（2019—2024）</h3>' + smFigure);
+      '<h3 class="r-subhead">观众量趋势（2019—2025）</h3>' + smFigure);
 
     var m1Rows = rowsByUnit.map(function (r) {
-      return [esc(r.museum), reportTag(r.region, r.m.regionKey), f1(r.visitors), '第 ' + r.rankV + ' 名', f2(r.unitSubsidy), '第 ' + r.rankU + ' 名', signedMg(r.rankU - r.rankV, 0), signedPct((r.unitSubsidy / S.meanUnit - 1) * 100, 1)];
+      return [esc(r.museum), reportTag(r.region, r.m.regionKey), f1(r.visitors), '第 ' + r.rankV + ' 名', f2(r.unitFiscal), '第 ' + r.rankU + ' 名', signedMg(r.rankU - r.rankV, 0), signedPct((r.unitFiscal / S.meanUnit - 1) * 100, 1), reportTag(r.fiscalNature, r.fiscalNature === '实测' ? 'gain' : (r.fiscalNature === 'AI估算' ? 'need' : 'need'))];
     });
-    var m1Table = reportTable(['博物馆', '区域', '2024 观众量（万）', '观众量排名', '单位补助（元/人）', '单位补助排名', '名次差', '较均值'], [2, 3, 4, 5, 6, 7], m1Rows);
-    var sec02 = sec('sec-02', '02', '排名与名次倒挂', '在每馆补助相同的情况下，观众量越高的馆单位补助越低，两个排名的名次一一反向。',
-      fig(optRankCompare(S.rows, S), 440, '观众量排名 — 单位补助排名（名次对比图）', '蓝色圆点 = 观众量排名，紫色菱形 = 单位补助排名；横轴 1—9，越靠左名次越高；连线越长，名次倒挂越明显。') +
-      '<h3 class="r-subhead">单位补助与名次明细</h3>' + m1Table +
-      '<p class="r-table-note">名次差 = 单位补助排名 − 观众量排名；正值表示单位补助排名相对靠后（即观众量排名更靠前）。</p>');
+    var m1Table = reportTable(['博物馆', '区域', state.year + ' 观众量（万）', '观众量排名', '单位拨款（元/人）', '单位拨款排名', '名次差', '较均值', '财政性质'], [2, 3, 4, 5, 6, 7], m1Rows);
+    var sec02 = sec('sec-02', '02', '排名与名次错位', '实际财政拨款并非按观众量精确匹配，名次对比可用于识别相对不足与相对富余的馆。',
+      fig(optRankCompare(S.rows, S), 440, '观众量排名 — 单位拨款排名（名次对比图）', '蓝色圆点 = 观众量排名，紫色菱形 = 单位拨款排名；横轴 1—' + S.n + '，越靠左名次越高；连线越长，名次错位越明显。') +
+      '<h3 class="r-subhead">单位拨款与名次明细</h3>' + m1Table +
+      '<p class="r-table-note">名次差 = 单位拨款排名 − 观众量排名；正值表示单位拨款排名相对靠后（观众量排名更靠前）。</p>');
 
     var m2Rows = rowsByDev.map(function (r) {
       var k = devKind(r.dev, S);
-      return [esc(r.museum), f1(r.sShare) + '%', f1(r.vShare) + '%', '<span style="color:' + DEV_COLORS[k] + ';font-weight:700">' + pp(r.dev) + '</span>', reportTag(devLabel(r.dev, S), k), f2(r.unitSubsidy), f1(r.visitors)];
+      return [esc(r.museum), f1(r.sShare) + '%', f1(r.vShare) + '%', '<span style="color:' + DEV_COLORS[k] + ';font-weight:700">' + pp(r.dev) + '</span>', reportTag(devLabel(r.dev, S), k), f2(r.unitFiscal), f1(r.visitors)];
     });
-    var m2Table = reportTable(['博物馆', '补助份额', '观众量份额', '偏离（pp）', '判定', '单位补助（元/人）', '2024 观众量（万）'], [1, 2, 3, 5, 6], m2Rows);
-    var sec03 = sec('sec-03', '03', '份额偏离：谁应增补、谁可核减', '补助份额按馆均分，观众量份额则高度不均；偏离 = 观众量份额 − 补助份额，正为相对补助不足、负为相对补助富余。',
-      fig(optDumbbell(rowsByDev, S), 430, '补助份额 ↔ 观众量份额', '灰色圆点 = 每馆均等的补助份额，彩色圆点 = 观众量份额；标签为偏离（pp）；偏离越大说明份额错配越明显。') +
-      fig(optStackedShare(rowsByDev, S), 310, '100% 堆叠对比', '上条为补助份额（每馆均等），下条为观众量份额；色块 = 博物馆。') +
-      fig(optDevBars(rowsByDev, S), 310, '份额偏离（pp）', '正值 = 相对补助不足、建议增补；负值 = 相对补助富余、可核减；虚线为 ±显著阈值。') +
+    var m2Table = reportTable(['博物馆', '财政拨款份额', '观众量份额', '偏离（pp）', '判定', '单位拨款（元/人）', state.year + ' 观众量（万）'], [1, 2, 3, 5, 6], m2Rows);
+    var closer = S.absDevSum <= equalDev;
+    var sec03 = sec('sec-03', '03', '份额偏离：谁相对不足、谁相对富余', '偏离 = 观众量份额 − 财政拨款份额；正为相对拨款不足、负为相对拨款富余。当前 2025 全量含一次性资金与 AI 估算，需结合 6 家可比馆看趋势。',
+      fig(optDumbbell(rowsByDev, S), 430, '财政拨款份额 ↔ 观众量份额', '灰色圆点 = 实际财政拨款份额，彩色圆点 = 观众量份额；标签为偏离（pp）。') +
+      fig(optStackedShare(rowsByDev, S), 310, '100% 堆叠对比', '上条为财政拨款份额，下条为观众量份额；色块 = 博物馆。') +
+      fig(optDevBars(rowsByDev, S), 310, '份额偏离（pp）', '正值 = 相对拨款不足；负值 = 相对拨款富余；虚线为 ±3pp 显著阈值。') +
+      '<div class="r-callout blue"><b>按馆均分反事实：</b>若把 ' + state.year + ' 年财政总额按馆均分，偏离绝对值合计为 <b>' + f1(equalDev) + 'pp</b>；实际财政拨款为 <b>' + f1(S.absDevSum) + 'pp</b>。' + (closer ? '实际分配比简单均分更接近观众量份额。' : '当前全量口径的实际偏离大于简单均分，主要受一次性资金与 AI 估算影响，不宜据此直接下结论。') + '</div>' +
       '<h3 class="r-subhead">份额偏离明细</h3>' + m2Table +
-      '<p class="r-table-note">判定规则：显著偏离 = 基准份额的 50%；基本持平 = 基准份额的 2%；该规则为经验阈值，并非统计显著性检验。</p>');
+      '<p class="r-table-note">判定规则：显著偏离 = |偏离| ≥ 3pp；基本持平 = |偏离| ≤ 0.5pp；该规则为经验阈值，并非统计显著性检验。</p>');
 
-    var m3Rows = sortedRows(S.rows, 'centralUnitCost', 'desc').map(function (r) {
-      return [esc(r.museum), reportTag(r.region, r.m.regionKey), esc(r.tierLabel), f0(r.centralWan), f0(r.localWan), f0(r.subsidyWan), f0(r.centralWan / r.subsidyWan * 100) + '%', f2(r.centralUnitCost), f1(r.visitors)];
+    var m3Rows = sortedRows(changeRows, 'delta', 'desc').map(function (r) {
+      var k = r.delta >= 0 ? 'gain' : 'loss';
+      return [esc(r.museum), reportTag(r.region, r.regionKey), f0(r.fPrev), f0(r.fCur), '<span style="color:' + SIM_COLORS[k] + ';font-weight:700">' + signedMg(r.delta, 1) + '</span>', signedPct(r.deltaPct, 1), reportTag(r.curNature, r.curNature === '实测' ? 'gain' : 'need')];
     });
-    var m3Table = reportTable(['博物馆', '区域', '分担档次', '中央（万）', '地方（万）', '合计（万）', '中央占比', '中央单位成本（元/人）', '观众量（万）'], [3, 4, 5, 6, 7, 8], m3Rows);
-    var sec04 = sec('sec-04', '04', '分担结构：分档不改变总额', '中央与地方的分担比例因区域而异，但每馆到馆额均为 500 万元；分档只改变出资结构，不改变单位补助错配。',
-      fig(optM3Stack(S.rows), 370, '中央 + 地方：每馆补助构成（万元）', '西部 400/100、中部 300/200、东部 250/250；每馆合计恒为 500 万元。') +
-      fig(optLollipop(S.rows), 370, '中央资金单位观众成本（元/人）', '中央资金 ÷ 2024 观众量；用于观察中央资金的使用效率，不改变补助总额。') +
-      '<div class="r-callout blue"><b>H2 · 分档分担不改变 500 万元总额，因此不缓解错配。</b><br>当前范围中央资金合计 <b>' + f0(S.centralTotal) + ' 万元</b>（占 ' + f1(S.centralTotal / S.totalSub * 100) + '%），地方资金合计 <b>' + f0(S.localTotal) + ' 万元</b>；无论中央与地方如何分摊，每馆到馆额始终为 500 万元，观众量错配由“按馆均分”的定额规则造成。</div>' +
-      '<h3 class="r-subhead">分担结构明细</h3>' + m3Table);
+    var m3Table = reportTable(['博物馆', '区域', (state.year - 1) + '（万）', state.year + '（万）', '增减（万）', '增减率', state.year + ' 性质'], [2, 3, 4, 5], m3Rows);
+    var trendYears = [];
+    for (var ry = Math.max(2019, state.year - 3); ry <= state.year; ry++) trendYears.push(ry);
+    var sec04 = sec('sec-04', '04', '年度变化：2025 全量与 6 家可比馆', '当前范围 ' + changeRows.length + ' 馆 ' + (state.year - 1) + '—' + state.year + ' 年财政拨款；全量 2025 含一次性资金与 AI 估算，趋势以 6 家可比馆为准。',
+      fig(optFiscalChange(changeRows), 370, (state.year - 1) + ' → ' + state.year + ' 财政拨款变化（万元）', '正值 = 增加，负值 = 减少；† = 含一次性资金。') +
+      fig(optFiscalTrend(changeRows, trendYears), 370, '当前范围年度合计（' + trendYears[0] + '—' + trendYears[trendYears.length - 1] + '，万元）', '当前范围 ' + changeRows.length + ' 馆；' + trendYears[0] + ' 年 ' + f0(totalTwoBack) + ' → ' + (state.year - 1) + ' 年 ' + f0(totalPrev) + ' → ' + state.year + ' 年 ' + f0(totalCur) + '。橙色柱表示该年含 AI 估算或一次性资金。') +
+      fig(optFiscalTrend(compRows, [2022, 2023, 2024, 2025]), 370, '6 家可比馆财政趋势（2022—2025，万元）', '6 家可比馆 = 陕历博、山西、山东、四川、宁夏、孔子；2022—2025 年无 AI、无一次性；2025 年 ' + f0(META.comparable6Fiscal['2025']) + ' 万元，较 2023 年 ' + signedPct(compYoy2023, 1) + '。') +
+      '<div class="r-callout"><b>解读：</b>6 家可比馆 2025 年 ' + f0(META.comparable6Fiscal['2025']) + ' 万元，较 2023 年 ' + signedPct(compYoy2023, 1) + '，较 2022 年 ' + signedPct((META.comparable6Fiscal['2025'] / META.comparable6Fiscal['2022'] - 1) * 100, 1) + '；2024→2025 ' + signedPct(META.comparable6FiscalYoy['2025'], 1) + '。当前范围本年度最大增量 ' + esc(changeTopGain.museum) + ' ' + signedMg(changeTopGain.delta, 1) + ' 万元，最大减量 ' + esc(changeTopLoss.museum) + ' ' + signedMg(changeTopLoss.delta, 1) + ' 万元。</div>' +
+      '<h3 class="r-subhead">年度变化明细</h3>' + m3Table +
+      '<p class="r-table-note">' + (state.year - 1) + '—' + state.year + ' 年当前范围均有值；' + state.year + ' 年含 AI 估算与一次性资金，引用时保留性质标注。6 家可比馆详见本页趋势图。</p>');
 
     var m4Rows = sortedRows(Ssim.rows, 'delta', 'desc').map(function (r) {
       var k = simKind(r.delta);
-      return [esc(r.museum), f1(r.vShare) + '%', f0(r.subsidyWan), f1(r.newSub), '<span style="color:' + SIM_COLORS[k] + ';font-weight:700">' + signedMg(r.delta, 1) + '</span>', signedPct(r.deltaPct, 1), reportTag(simLabel(r.delta), k)];
+      return [esc(r.museum), f1(r.vShare) + '%', f0(r.fiscalWan), f1(r.newSub), '<span style="color:' + SIM_COLORS[k] + ';font-weight:700">' + signedMg(r.delta, 1) + '</span>', signedPct(r.deltaPct, 1), reportTag(simLabel(r.delta), k)];
     });
-    var m4Table = reportTable(['博物馆', '观众量份额', '原补助（万）', '模拟补助（万）', '增减（万）', '增减率', '判定'], [1, 2, 3, 4, 5], m4Rows,
-      ['合计', '100.0%', f0(Ssim.totalSub), f0(Ssim.totalSub), '0.0', '0.0%', '—']);
+    var m4Table = reportTable(['博物馆', '观众量份额', '现行拨款（万）', '模拟拨款（万）', '增减（万）', '增减率', '判定'], [1, 2, 3, 4, 5], m4Rows,
+      ['合计', '100.0%', f0(Ssim.totalFiscal), f0(Ssim.totalFiscal), '0.0', '0.0%', '—']);
     var m4Kpis = '<div class="r-kpis">' +
-      '<div class="r-kpi"><div class="l">模拟补助总额</div><div class="v">' + f0(Ssim.totalSub) + ' <small>万元</small></div><div class="s">恒等于现行总额；w = ' + w.toFixed(2) + '</div></div>' +
+      '<div class="r-kpi"><div class="l">模拟拨款总额</div><div class="v">' + f0(Ssim.totalFiscal) + ' <small>万元</small></div><div class="s">恒等于现行总额；w = ' + w.toFixed(2) + '</div></div>' +
       '<div class="r-kpi"><div class="l">最大增补</div><div class="v">' + (gainShow ? esc(maxGain.m.shortName) + ' ' + signedMg(maxGain.delta, 1) : '—') + (gainShow ? ' <small>万元</small>' : '') + '</div><div class="s">' + (gainShow ? signedPct(maxGain.deltaPct, 1) + ' · 观众量份额 ' + f1(maxGain.vShare) + '%' : 'w = 0：维持现行') + '</div></div>' +
       '<div class="r-kpi"><div class="l">最大核减</div><div class="v">' + (lossShow ? esc(maxLoss.m.shortName) + ' ' + signedMg(maxLoss.delta, 1) : '—') + (lossShow ? ' <small>万元</small>' : '') + '</div><div class="s">' + (lossShow ? signedPct(maxLoss.deltaPct, 1) + ' · 观众量份额 ' + f1(maxLoss.vShare) + '%' : 'w = 0：维持现行') + '</div></div>' +
       '<div class="r-kpi"><div class="l">模拟格局</div><div class="v">' + Ssim.gainCount + ' <small>增</small> · ' + Ssim.lossCount + ' <small>减</small> · ' + Ssim.simFlatCount + ' <small>平</small></div><div class="s">|Δ| &lt; 10 万元记为基本持平</div></div>' +
       '</div>';
     var m4Charts = w > 0.0001
-      ? fig(optDelta(Ssim.rows, Ssim), 360, '模拟增减（万元）', '正值 = 模拟后多得，负值 = 模拟后少得；各馆增减合计恒为 0；w = ' + w.toFixed(2) + '。') + fig(optSimRank(Ssim.rows, Ssim), 360, '模拟后补助排名（万元）', '每馆模拟补助；虚线为现行 500 万元/馆；w = ' + w.toFixed(2) + '。')
-      : '<div class="r-callout"><b>w = 0：维持现行 500 万元/馆定额。</b><br>各馆模拟补助与现行补助相同，增减均为 0；本报告未绘制增减图与模拟排名图。可在平台 M4 页面调整 w 后重新导出。</div>';
-    var sec05 = sec('sec-05', '05', '重分配模拟（w = ' + w.toFixed(2) + '）', '按公式 新补助(w) = 500×(1−w) + 补助总额×w×观众量份额 连续模拟；w 从 0（维持现状）到 1（完全按观众量分配）。',
+      ? fig(optDelta(Ssim.rows, Ssim), 360, '模拟增减（万元）', '正值 = 模拟后多得，负值 = 模拟后少得；各馆增减合计恒为 0；w = ' + w.toFixed(2) + '。') + fig(optSimRank(Ssim.rows, Ssim), 360, '模拟后财政拨款排名（万元）', '每馆模拟拨款；虚线为当前范围财政拨款均值；w = ' + w.toFixed(2) + '。')
+      : '<div class="r-callout"><b>w = 0：维持现行财政拨款。</b><br>各馆模拟拨款与现行拨款相同，增减均为 0；本报告未绘制增减图与模拟排名图。可在平台 M4 页面调整 w 后重新导出。</div>';
+    var sec05 = sec('sec-05', '05', '重分配模拟（w = ' + w.toFixed(2) + '）', '按公式 新拨款(w) = 现行拨款×(1−w) + 财政拨款总额×w×观众量份额 连续模拟；w 从 0（维持现状）到 1（完全按观众量分配）。',
       m4Kpis + m4Charts +
-      '<div class="r-callout"><b>读图提示：</b>该模拟为规则推演，不是政策效果预测；假设观众量给定、补助总额 4,500 万元不变、无行为反应。模拟结果仅体现“按公式重新分配”的算术结果。</div>' +
+      '<div class="r-callout"><b>读图提示：</b>该模拟为规则推演，不是政策效果预测；假设观众量给定、财政拨款总额 ' + f0(Ssim.totalFiscal) + ' 万元不变、无行为反应。模拟结果仅体现“按公式重新分配”的算术结果。</div>' +
       '<h3 class="r-subhead">重分配明细</h3>' + m4Table +
-      '<p class="r-table-note">合计行由未取整数计算后展示，个别分项相加可能与合计存在 0.1 尾差；模拟补助合计恒等于原补助总额。</p>');
+      '<p class="r-table-note">合计行由未取整数计算后展示，个别分项相加可能与合计存在 0.1 尾差；模拟拨款合计恒等于现行财政拨款总额。</p>');
 
     var sec06 = '';
     if (hasImp) {
       var combined = importCombinedRows();
       var impTableRows = importRows.map(function (r) {
-        var diff = (r.unitSubsidy / META.meanUnitSubsidy - 1) * 100;
-        return [esc(r.name), esc(r.province), String(r.year), esc(r.region), f1(r.visitors), f1(r.subsidy), f2(r.unitSubsidy), signedPct(diff, 1), reportTag(importOriginLabel(r.origin), r.origin === 'estimate' ? 'flat' : 'imported')];
+        var diff = (r.unitFiscal / platformYearStats().meanUnit - 1) * 100;
+        return [esc(r.name), esc(r.province), String(r.year), esc(r.region), f1(r.visitors), f1(r.subsidy), f2(r.unitFiscal), signedPct(diff, 1), reportTag(importOriginLabel(r.origin), 'imported')];
       });
-      var impTable = reportTable(['博物馆', '省份', '年份', '区域', '观众量（万）', '补助（万）', '单位补助（元/人）', '较平台均值', '补助依据'], [2, 4, 5, 6, 7], impTableRows);
+      var impTable = reportTable(['博物馆', '省份', '年份', '区域', '观众量（万）', '财政拨款（万）', '单位拨款（元/人）', '较平台均值', '拨款依据'], [2, 4, 5, 6, 7], impTableRows);
       var impKpis = '<div class="r-kpis">' +
-        '<div class="r-kpi"><div class="l">导入馆数</div><div class="v">' + importRows.length + ' <small>馆</small></div><div class="s">平台基准 9 馆 · 顶部导入字段自动识别</div></div>' +
-        '<div class="r-kpi"><div class="l">导入观众量合计</div><div class="v">' + f1(impTotalV) + ' <small>万人次</small></div><div class="s">平台 9 馆 ' + f1(META.totalVisitorsWan) + ' 万人次</div></div>' +
-        '<div class="r-kpi"><div class="l">导入单位补助均值</div><div class="v">' + f2(impMean) + ' <small>元/人</small></div><div class="s">平台均值 ' + f2(META.meanUnitSubsidy) + ' 元/人 · ' + (impDiff >= 0 ? '高 ' : '低 ') + f1(Math.abs(impDiff)) + '%</div></div>' +
-        '<div class="r-kpi"><div class="l">高于平台均值</div><div class="v">' + impAbove + ' <small>/ ' + importRows.length + ' 馆</small></div><div class="s">' + (impEst ? '估算补助 ' + impEst + ' 馆' : '全部为提供值') + '</div></div>' +
+        '<div class="r-kpi"><div class="l">导入馆数</div><div class="v">' + importRows.length + ' <small>馆</small></div><div class="s">平台基准 ' + platformYearStats().n + ' 馆</div></div>' +
+        '<div class="r-kpi"><div class="l">导入观众量合计</div><div class="v">' + f1(impTotalV) + ' <small>万人次</small></div><div class="s">平台 ' + platformYearStats().n + ' 馆 ' + f1(platformYearStats().totalV) + ' 万人次</div></div>' +
+        '<div class="r-kpi"><div class="l">导入单位拨款均值</div><div class="v">' + f2(impMean) + ' <small>元/人</small></div><div class="s">平台均值 ' + f2(platformYearStats().meanUnit) + ' 元/人 · ' + (impDiff >= 0 ? '高 ' : '低 ') + f1(Math.abs(impDiff)) + '%</div></div>' +
+        '<div class="r-kpi"><div class="l">高于平台均值</div><div class="v">' + impAbove + ' <small>/ ' + importRows.length + ' 馆</small></div><div class="s">单位拨款 > ' + f2(platformYearStats().meanUnit) + ' 元/人</div></div>' +
         '</div>';
-      sec06 = sec('sec-06', '06', '附：用户导入数据对比', '本报告包含导出时的用户导入数据快照；导入数据独立于平台 9 馆数据，不写回原始数据，仅用于本次对比。',
+      sec06 = sec('sec-06', '06', '附：用户导入数据对比', '本报告包含导出时的用户导入数据快照；导入数据独立于平台 ' + platformYearStats().n + ' 馆数据，不写回原始数据，仅用于本次对比。',
         impKpis +
-        fig(optImportScatter(combined), 440, '平台 9 馆 × 导入馆：观众量 × 单位补助', '圆点 = 平台 9 馆（按区域着色），菱形 = 导入馆（紫色 = 提供补助，白底紫框 = 按 500 万元估算）；虚线为平台均值 ' + f2(META.meanUnitSubsidy) + ' 元/人。') +
-        fig(optImportRank(combined), Math.min(760, Math.max(380, Math.min(24, combined.length) * 28 + 56)), '单位补助排名：平台 + 导入（前 24 馆）', '按单位补助从高到低排序；图中最多显示前 24 馆，完整导入数据见下表。') +
+        fig(optImportScatter(combined), 440, '平台 ' + platformYearStats().n + ' 馆 × 导入馆：观众量 × 单位拨款', '圆点 = 平台 ' + platformYearStats().n + ' 馆（按区域着色），菱形 = 导入馆（紫色）；虚线为平台均值 ' + f2(platformYearStats().meanUnit) + ' 元/人。') +
+        fig(optImportRank(combined), Math.min(760, Math.max(380, Math.min(24, combined.length) * 28 + 56)), '单位拨款排名：平台 + 导入（前 24 馆）', '按单位拨款从高到低排序；图中最多显示前 24 馆，完整导入数据见下表。') +
         '<h3 class="r-subhead">导入数据明细</h3>' + impTable +
-        '<p class="r-table-note">补助取值顺序：用户提供补助金额 → 单位补助 × 观众量反算 → 按 500 万元/馆估算（“补助依据”列已标注）。导入数据为导出时浏览器会话的临时数据，不会随平台持久保存。</p>');
+        '<p class="r-table-note">财政拨款取值顺序：用户提供财政拨款 → 单位拨款 × 观众量反算；两者都为空的行已跳过。导入数据为导出时浏览器会话的临时数据，不会随平台持久保存。</p>');
     }
 
     var sourceRows = SOURCES.map(function (s) { return [esc(s.id), esc(s.title), esc(s.type), esc(s.usage)]; });
     var sourceTable = reportTable(['编号', '来源', '类型', '用途'], [], sourceRows);
     var dataNotes = '<ol class="r-notes">' +
-      '<li><b>数据基准：</b>2024 年；9 家省级馆；每馆补助 500 万元；分担档次为西部 80/20、中部 60/40、东部 50/50。</li>' +
-      '<li><b>2024 观众量：</b>由海报单位补助反推（500 万 ÷ 元/人），保留 1 位小数；2024 补助、分担与单位补助基线来自平台定位海报（S01）。</li>' +
-      '<li><b>历史观众量：</b>2019—2023 复用实验三清洗件（S02），仅用于小倍数与趋势参考，不参与补助、份额与重分配。</li>' +
-      '<li><b>待确认口径：</b>宁夏 119.9 万 vs 130.6 万；陕西 w=1 的精确值 +480.3 万 vs 海报 +481 万；正式引用前需由数据提供方确认。</li>' +
-      '<li><b>规则阈值：</b>M2 显著偏离 = 基准份额的 50%，基本持平 = 基准份额的 2%；M4 模拟增减 |Δ| &lt; 10 万元记基本持平；均为规则阈值，非统计显著性检验。</li>' +
-      '<li><b>重分配公式：</b>新补助(w) = 500 × (1 − w) + 补助总额 × w × 观众量份额；假设观众量为真、补助总额不变、无行为反应；只做规则计算，不做因果或政策效果推断。</li>' +
-      '<li><b>样本边界：</b>n = ' + S.n + '（当前范围；全量 9 馆），单年 2024；2019—2023 仅趋势参考；不进行因果推断，也不将模拟结果当作政策预测。</li>' +
-      (hasImp ? '<li><b>导入数据：</b>用户主动导入，字段映射、单位换算与补助估算均由平台按约定规则处理；不代表官方馆情统计，导出后仅作为本报告快照。</li>' : '') +
+      '<li><b>数据基准：</b>11 家重点馆（9 家九省省级馆 + 秦陵、孔子 2 家扩展重点馆）；2019—2025 年 154 格完整面板；实测 ' + META.dataNatureCounts['实测'] + '、原有推算 ' + META.dataNatureCounts['原有推算'] + '、AI 估算 ' + META.dataNatureCounts['AI估算'] + '。</li>' +
+      '<li><b>观众量：</b>主数据源 S06/S07；2025 年山西、四川、孔子为 AI 估算，其余为实测；2024 年宁夏采用 120 万原有推算。</li>' +
+      '<li><b>财政拨款：</b>一般公共预算财政拨款收入（万元）；2025 年河南、甘肃、内蒙古含一次性资金；AI 估算 28 格、原有推算 5 格；不含结转、政府性基金/专项债、事业收入。</li>' +
+      '<li><b>完整度与风险：</b>154 / 154 格无空缺，但 AI 估算 31 格非官方数；AI 估算不得用于精确同比、考核或决算引用，引用须标注方法、置信度与参考区间。</li>' +
+      '<li><b>6 家可比馆：</b>陕历博、山西、山东、四川、宁夏、孔子；2022—2025 年财政无 AI、无一次性，是本表唯一可作趋势读数的口径；2025 年 ' + f0(META.comparable6Fiscal['2025']) + ' 万元，较 2023 年 ' + signedPct((META.comparable6Fiscal['2025'] / META.comparable6Fiscal['2023'] - 1) * 100, 1) + '。</li>' +
+      '<li><b>S03 补充资料：</b>2024 年联盟成员馆汇总含预算数、决算数、专项补助等不同口径，仅作历史补充核对，未与 S06 主指标混算。</li>' +
+      '<li><b>规则阈值：</b>显著偏离 |偏离| ≥ 3pp，基本持平 |偏离| ≤ 0.5pp；模拟增减 |Δ| &lt; 10 万元记基本持平；均为规则阈值，非统计显著性检验。</li>' +
+      '<li><b>重分配公式：</b>新拨款(w) = 现行拨款×(1−w) + 财政拨款总额×w×观众量份额；假设观众量为真、总额不变、无行为反应；只做规则计算，不做因果或政策效果推断。</li>' +
+      '<li><b>样本边界：</b>当前范围 n = ' + S.n + '（全量 11 馆，含 AI/一次性）；观众量 n = ' + META.n + '；不做因果推断，也不将模拟结果当作政策预测。</li>' +
+      (hasImp ? '<li><b>导入数据：</b>用户主动导入，字段映射、单位换算与拨款计算均由平台按约定规则处理；不代表官方馆情统计，导出后仅作为本报告快照。</li>' : '') +
       '<li><b>取整说明：</b>页面与报告展示值做四舍五入；合计由未取整数计算后展示，个别分项相加与合计可能存在 0.1 的显示尾差。</li>' +
-      '<li><b>可复现性：</b>平台数据经 <code>tools/validate.py</code> 48 项复算；交互与导出流程经 169 项无头浏览器检查；Excel 解析采用本地 SheetJS CE 0.20.3（Apache-2.0，已修复旧版依赖漏洞）；原始来源见上表与平台「数据说明」页。</li>' +
+      '<li><b>可复现性：</b>平台数据经 <code>tools/validate.py</code> 复算；原始来源见上表与平台「数据说明」页。</li>' +
       '</ol>';
-    var sec07 = sec('sec-07', '07', '数据口径、来源与使用边界', '本报告为规则计算与描述性比较，不构成因果结论或政策建议；数据来源与待确认事项如下。',
+    var sec07 = sec('sec-07', '07', '数据口径、来源与使用边界', '本报告为规则计算与描述性比较，不构成因果结论或政策建议；数据来源与边界如下。',
       '<h3 class="r-subhead">数据来源</h3>' + sourceTable + dataNotes);
 
-    var tocItems = [['#sec-01', '01 总体格局'], ['#sec-02', '02 排名与名次倒挂'], ['#sec-03', '03 份额偏离'], ['#sec-04', '04 分担结构'], ['#sec-05', '05 重分配模拟']];
+    var tocItems = [['#sec-01', '01 总体格局'], ['#sec-02', '02 排名与名次错位'], ['#sec-03', '03 份额偏离'], ['#sec-04', '04 年度变化'], ['#sec-05', '05 重分配模拟']];
     if (hasImp) tocItems.push(['#sec-06', '06 导入对比']);
     tocItems.push(['#sec-07', '07 数据口径与边界']);
     var toc = '<nav class="r-toc" aria-label="报告目录">' + tocItems.map(function (t) { return '<a href="' + t[0] + '">' + t[1] + '</a>'; }).join('') + '</nav>';
 
     var cover = '<header class="r-cover">' +
-      '<div class="r-topline"><div class="r-brand"><span class="r-logo">河</span>黄河九省省级馆免费开放补助分析平台</div><span class="r-badge">完整分析报告 · HTML</span></div>' +
-      '<div class="r-eyebrow">ANALYTICS REPORT · 2024 BASE YEAR · 规则复算与描述性分析</div>' +
-      '<h1>黄河九省省级馆<br>免费开放补助与观众量错配<br>分析报告</h1>' +
-      '<p class="r-subtitle">基于 9 家省级馆的补助、观众量与分担结构，呈现单位补助差距、份额偏离与“按观众量重分配”的规则模拟，并标明数据来源、口径边界与待确认事项。</p>' +
+      '<div class="r-topline"><div class="r-brand"><span class="r-logo">河</span>黄河九省重点博物馆客流与财政拨款分析平台</div><span class="r-badge">完整分析报告 · HTML</span></div>' +
+      '<div class="r-eyebrow">ANALYTICS REPORT · 2019—2025 · 规则复算与描述性分析</div>' +
+      '<h1>黄河九省重点博物馆<br>客流与财政拨款<br>分析报告</h1>' +
+      '<p class="r-subtitle">基于 11 家重点馆 2019—2025 年 154 格完整面板，区分实测、原有推算与 AI 估算；呈现 2025 年全量 11 馆与 6 家可比馆的单位拨款、份额偏离、年度变化与“按观众量重分配”的规则模拟，并标明一次性资金、AI 估算与使用边界。</p>' +
       '<div class="r-meta-grid">' +
         '<div class="r-meta-box"><span>报告生成时间</span><b>' + now.full + '</b></div>' +
-        '<div class="r-meta-box"><span>数据基准 / 范围</span><b>2024 年 · ' + scope.length + ' / 9 馆</b></div>' +
+        '<div class="r-meta-box"><span>数据基准 / 范围</span><b>' + state.year + ' 年 · ' + S.n + ' / ' + META.n + ' 馆（含 AI/一次性标注）</b></div>' +
         '<div class="r-meta-box"><span>重分配参数</span><b>w = ' + w.toFixed(2) + (w <= 0.0001 ? '（维持现行）' : w >= 0.9999 ? '（完全按观众量）' : '') + '</b></div>' +
-        '<div class="r-meta-box"><span>平台版本 / 构建</span><b>试用版 v0.2 · ' + esc(BUILD_LABEL) + '</b></div>' +
+        '<div class="r-meta-box"><span>平台版本 / 构建</span><b>' + esc(META.version) + ' · ' + esc(BUILD_LABEL) + '</b></div>' +
       '</div>' +
       '<div class="r-chips">' + reportScopeChips(scope) + '</div>' +
       toc +
       '</header>';
 
-    var html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>黄河九省省级馆免费开放补助与观众量错配分析报告 · ' + now.date + '</title><style>' + REPORT_STYLE + '</style></head><body>' +
+    var html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>黄河九省重点博物馆客流与财政拨款分析报告 · ' + now.date + '</title><style>' + REPORT_STYLE + '</style></head><body>' +
       '<div class="report-tools no-print"><span class="note">本报告为离线 HTML 快照，生成于 ' + now.full + '；可点击右侧按钮打印或另存为 PDF。</span><button type="button" onclick="window.print()">打印 / 另存为 PDF</button></div>' +
       '<article class="report"><div class="report-inner">' +
       cover +
       sec01 + sec02 + sec03 + sec04 + sec05 + sec06 + sec07 +
-      '<footer class="r-foot"><div><b>报告说明：</b>本报告由平台在当前筛选范围（' + scope.length + ' / 9 馆）与重分配参数 w = ' + w.toFixed(2) + ' 下自动生成；是导出时的静态快照，不会随平台数据更新自动变化。</div><div><b>生成时间：</b>' + now.full + '　·　<b>版本：</b>试用版 v0.2 · ' + esc(BUILD_LABEL) + '</div></footer>' +
+      '<footer class="r-foot"><div><b>报告说明：</b>本报告由平台在当前筛选范围（' + scope.length + ' / ' + META.n + ' 馆，财政口径 ' + S.n + ' 馆）与重分配参数 w = ' + w.toFixed(2) + ' 下自动生成；是导出时的静态快照，不会随平台数据更新自动变化。</div><div><b>生成时间：</b>' + now.full + '　·　<b>版本：</b>' + esc(META.version) + ' · ' + esc(BUILD_LABEL) + '</div></footer>' +
       '</div></article></body></html>';
     return html;
   }
@@ -2684,12 +3088,12 @@
   // ---------- 壳层 / 导航 / 过滤条 ----------
   function topbarHTML() {
     return '<header class="topbar"><div class="shell topbar-inner">' +
-      '<a class="brand brand-link" href="#/home" data-nav="home" title="回到首页"><div class="brand-mark" aria-hidden="true">' + ICON.river + '</div><div class="brand-text"><h1>' + esc(META.title) + '</h1><p>黄河九省 9 家省级馆 · 2024 年免费开放补助与观众量错配 · 现代浅色数据看板</p></div></a>' +
-      '<div class="top-meta"><span class="ver">试用版 v0.2</span><span class="pill">离线可用</span><span class="pill">基准年 2024</span><span class="pill" title="界面版本标识">' + esc(BUILD_LABEL) + '</span></div></div></header>';
+      '<a class="brand brand-link" href="#/home" data-nav="home" title="回到首页"><div class="brand-mark" aria-hidden="true">' + ICON.river + '</div><div class="brand-text"><h1>' + esc(META.title) + '</h1><p>11 家重点馆 · 2019—2025 客流与财政拨款 · 154 格完整面板（含 AI 估算）</p></div></a>' +
+      '<div class="top-meta"><span class="ver">' + esc(META.version) + '</span><span class="pill">离线可用</span><span class="pill">基准年 2025</span><span class="pill" title="界面版本标识">' + esc(BUILD_LABEL) + '</span></div></div></header>';
   }
   function navHTML() {
     var items = [
-      ['home', '', '首页'], ['overview', '', '总览'], ['m1', 'M1', '单位补助排名'], ['m2', 'M2', '份额偏离'], ['m3', 'M3', '分担结构'],
+      ['home', '', '首页'], ['overview', '', '总览'], ['m1', 'M1', '单位拨款排名'], ['m2', 'M2', '份额偏离'], ['m3', 'M3', '年度变化'],
       ['m4', 'M4', '重分配模拟'], ['import', '', '导入对比'], ['detail', '', '馆详情'], ['data', '', '数据说明']
     ];
     return '<div class="shell navwrap"><div class="navrow"><nav class="tabs" aria-label="页面导航">' + items.map(function (it) {
@@ -2700,7 +3104,7 @@
     root.innerHTML = topbarHTML() +
       '<div class="sticky-zone">' + navHTML() + '<div class="filterwrap"><div class="shell filterbar" id="filterbar"></div></div></div>' +
       '<main class="shell" id="view"></main>' +
-      '<footer class="site-foot">数据基准 2024 年 · 仅 9 家省级馆 · n=9 只做规则计算与相关描述，不做因果推断 · 纯静态离线页面 · <span class="foot-ver">v0.2</span></footer>';
+      '<footer class="site-foot">数据基准 2019—2025 年 · 11 家重点馆 · 154 格完整面板（实测 ' + META.dataNatureCounts['实测'] + ' / 原有推算 ' + META.dataNatureCounts['原有推算'] + ' / AI 估算 ' + META.dataNatureCounts['AI估算'] + '）· 只做规则计算与相关描述，不做因果推断 · 纯静态离线页面 · <span class="foot-ver">v2.0</span></footer>';
     shellBuilt = true;
   }
   function syncNav() {
@@ -2739,22 +3143,30 @@
     var selectedSet = state.museums.length ? state.museums.slice() : base.map(function (m) { return m.id; });
     var q = ui.msSearch.trim().toLowerCase();
     var scope = getScope();
-    var subTotal = sum(scope, function (m) { return m.subsidyWan; });
-    var filtersActive = state.museums.length > 0 || state.region !== 'all' || state.tier !== 'all' || !!state.drill;
+    var fiscalScope = fiscalMuseums(scope);
+    var subTotal = sum(fiscalScope, function (m) { return m.fiscalWan; });
+    var aiCount = fiscalScope.filter(function (m) { return state.page === 'm3' ? m.fiscalNature === 'AI估算' : m.hasAI; }).length;
+    var otCount = fiscalScope.filter(function (m) { return m.oneTime; }).length;
+    var filtersActive = state.museums.length > 0 || state.region !== 'all' || state.category !== 'all' || state.nature !== 'all' || !!state.drill;
     var optHTML = base.map(function (m) {
       var key = (m.province + ' ' + m.museum + ' ' + m.shortName).toLowerCase();
       var hide = q && key.indexOf(q) < 0;
-      return '<label class="ms-opt" data-key="' + esc(key) + '"' + (hide ? ' style="display:none"' : '') + '><input type="checkbox" data-ms-option value="' + m.id + '"' + (selectedSet.indexOf(m.id) >= 0 ? ' checked' : '') + '><i class="ms-dot" style="background:' + REGION_META[m.regionKey].color + '"></i><span class="ms-name">' + esc(m.museum) + '</span><small>' + esc(m.province) + '</small></label>';
+      var mv = yearMuseum(m, state.year);
+      var flags = (mv.hasAI ? '<span class="ms-flag ai">AI</span>' : '') + (mv.oneTime ? '<span class="ms-flag one">一次</span>' : '');
+      return '<label class="ms-opt" data-key="' + esc(key) + '"' + (hide ? ' style="display:none"' : '') + '><input type="checkbox" data-ms-option value="' + m.id + '"' + (selectedSet.indexOf(m.id) >= 0 ? ' checked' : '') + '><i class="ms-dot" style="background:' + REGION_META[m.regionKey].color + '"></i><span class="ms-name">' + esc(m.museum) + '</span><small>' + esc(m.province) + '</small>' + flags + '</label>';
     }).join('');
+    var yearOpts = [2019, 2020, 2021, 2022, 2023, 2024, 2025].map(function (y) { return '<option value="' + y + '"' + (y === state.year ? ' selected' : '') + '>' + y + '</option>'; }).join('');
+    var natureLabel = state.page === 'm3' ? '财政数据性质' : '数据性质';
     host.innerHTML = '<div class="filter-row">' +
-      '<div class="filter-item"><span class="filter-label">年份</span><div class="seg"><button type="button" class="seg-btn active" title="试用版仅 2024 年补助口径；历史年份仅在折线中作为趋势参考">2024 <small>基准年</small></button></div></div>' +
+      '<div class="filter-item"><span class="filter-label">年份</span><select id="yearSelect" class="filter-select" aria-label="选择分析年份">' + yearOpts + '</select></div>' +
       '<div class="filter-item"><span class="filter-label">博物馆</span><div class="ms"><button type="button" class="ms-btn" data-action="toggle-ms" aria-expanded="' + ui.msOpen + '"><span>' + (state.museums.length ? '已选 ' + state.museums.length + ' 馆' : '全部（' + base.length + ' 馆）') + '</span>' + ICON.chevron + '</button>' +
-      (ui.msOpen ? '<div class="ms-menu" role="dialog" aria-label="选择博物馆"><input type="search" id="msSearch" class="ms-search" placeholder="搜索省份或馆名…" value="' + esc(ui.msSearch) + '" autocomplete="off"><div class="ms-list">' + (base.length ? optHTML : '<div class="ms-empty">当前区域 / 档次下无博物馆</div>') + '</div><div class="ms-footer"><span>' + (state.museums.length ? '仅显示勾选馆' : '当前为全部；取消勾选可只看部分馆') + '</span><span class="ms-footer-btns"><button type="button" class="btn ghost small" data-action="ms-reset">重置为全部</button><button type="button" class="btn primary small" data-action="ms-done">完成</button></span></div></div>' : '') +
+      (ui.msOpen ? '<div class="ms-menu" role="dialog" aria-label="选择博物馆"><input type="search" id="msSearch" class="ms-search" placeholder="搜索省份或馆名…" value="' + esc(ui.msSearch) + '" autocomplete="off"><div class="ms-list">' + (base.length ? optHTML : '<div class="ms-empty">当前区域 / 馆类下无博物馆</div>') + '</div><div class="ms-footer"><span>' + (state.museums.length ? '仅显示勾选馆' : '当前为全部；取消勾选可只看部分馆') + '</span><span class="ms-footer-btns"><button type="button" class="btn ghost small" data-action="ms-reset">重置为全部</button><button type="button" class="btn primary small" data-action="ms-done">完成</button></span></div></div>' : '') +
       '</div></div>' +
       '<div class="filter-item"><span class="filter-label">区域</span><div class="seg">' + regionOpts.map(function (o) { return '<button type="button" class="seg-btn ' + (state.region === o.key ? 'active' : '') + '" data-action="region" data-value="' + o.key + '">' + o.label + '</button>'; }).join('') + '</div></div>' +
-      '<div class="filter-item"><span class="filter-label">分担档次</span><div class="seg">' + TIER_OPTIONS.map(function (o) { return '<button type="button" class="seg-btn ' + (state.tier === o.key ? 'active' : '') + '" data-action="tier" data-value="' + o.key + '" title="' + o.title + '">' + o.label + '</button>'; }).join('') + '</div></div>' +
+      '<div class="filter-item"><span class="filter-label">馆类</span><div class="seg">' + CATEGORY_OPTIONS.map(function (o) { return '<button type="button" class="seg-btn ' + (state.category === o.key ? 'active' : '') + '" data-action="category" data-value="' + o.key + '" title="' + o.title + '">' + o.label + '</button>'; }).join('') + '</div></div>' +
+      '<div class="filter-item"><span class="filter-label">' + natureLabel + '</span><div class="seg">' + NATURE_OPTIONS.map(function (o) { return '<button type="button" class="seg-btn ' + (state.nature === o.key ? 'active' : '') + '" data-action="nature" data-value="' + o.key + '" title="' + o.title + '">' + o.label + '</button>'; }).join('') + '</div></div>' +
       '<div class="filter-spacer"></div>' +
-      '<span class="scope-summary">当前范围 <b>' + scope.length + '</b> 馆 · 补助 <b>' + f0(subTotal) + '</b> 万元</span>' +
+      '<span class="scope-summary">' + state.year + ' 年 · 当前范围 <b>' + scope.length + '</b> / ' + META.n + ' 馆 · 财政拨款 <b>' + f0(subTotal) + '</b> 万元' + (aiCount ? ' · AI <b>' + aiCount + '</b> 馆年' : '') + (otCount ? ' · 一次性 <b>' + otCount + '</b> 馆' : '') + '</span>' +
       (filtersActive ? '<button type="button" class="btn ghost small" data-action="clear-filters">清除筛选</button>' : '') +
       '</div>' +
       ((state.museums.length || state.drill) ? '<div class="active-row"><span class="active-label">联动</span>' +
@@ -2762,6 +3174,13 @@
         (state.drill ? '<span class="chip">区域：' + REGION_META[state.drill].label + '<button type="button" data-action="drill-up" aria-label="取消区域下钻">' + ICON.x + '</button></span>' : '') +
         '<button type="button" class="linkbtn" data-action="clear-link">清除联动</button></div>' : '') +
       '</div>';
+    var yearSel = document.getElementById('yearSelect');
+    if (yearSel) {
+      yearSel.addEventListener('change', function () {
+        state.year = parseInt(yearSel.value, 10) || META.defaultYear;
+        commit();
+      });
+    }
     var search = document.getElementById('msSearch');
     if (search) {
       search.addEventListener('input', function () {
@@ -2795,8 +3214,15 @@
     if (action === 'detail-step') { stepDetail(parseInt(el.dataset.step, 10)); return; }
     if (action === 'back') { backDetail(); return; }
     if (action === 'region') { state.region = el.dataset.value; pruneMuseums(); commit(); return; }
-    if (action === 'tier') { state.tier = el.dataset.value; pruneMuseums(); commit(); return; }
-    if (action === 'clear-filters') { state.museums = []; state.region = 'all'; state.tier = 'all'; state.drill = null; commit(); return; }
+    if (action === 'category') { state.category = el.dataset.value; pruneMuseums(); commit(); return; }
+    if (action === 'nature') { state.nature = el.dataset.value; commit(); return; }
+    if (action === 'exclude-onetime') {
+      var keep = baseMuseums().filter(function (m) { return !yearMuseum(m, state.year).oneTime; });
+      state.museums = keep.length === baseMuseums().length ? [] : keep.map(function (m) { return m.id; });
+      commit();
+      return;
+    }
+    if (action === 'clear-filters') { state.museums = []; state.region = 'all'; state.category = 'all'; state.nature = 'all'; state.drill = null; commit(); return; }
     if (action === 'clear-link') { state.museums = []; state.drill = null; commit(); return; }
     if (action === 'drill') { state.drill = el.dataset.value; commit(); return; }
     if (action === 'drill-up') { state.drill = null; commit(); return; }
@@ -2970,7 +3396,7 @@
     // 调试句柄：本地离线检查与自动化验收使用
     window.__platform = {
       state: state, META: META, getScope: getScope, computeScope: computeScope,
-      importState: importState, lineStyle: lineStyle, version: 'v0.2', cards: function () { return CARDS; }
+      importState: importState, lineStyle: lineStyle, version: 'v2.0', cards: function () { return CARDS; }
     };
   }
 

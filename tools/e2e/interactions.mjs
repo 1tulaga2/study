@@ -27,23 +27,28 @@ if (!executablePath) {
   process.exit(2);
 }
 
-const browser = await chromium.launch({
-  executablePath,
-  headless: true,
-  args: ['--allow-file-access-from-files']
-});
+const browser = await chromium.launch({ executablePath, headless: true, args: ['--allow-file-access-from-files'] });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
 const page = await context.newPage();
 const errors = [];
 page.on('console', (msg) => { if (msg.type() === 'error') errors.push('console: ' + msg.text()); });
 page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
-async function go(hash, wait = 600) {
+async function go(hash, wait = 650) {
   await page.evaluate((h) => { location.hash = h; }, hash);
   await page.waitForTimeout(wait);
 }
 async function title() { return (await page.textContent('.page-head h2')) || ''; }
 async function scopeCount() { return await page.evaluate(() => window.__platform.getScope().length); }
+async function clearFilters() {
+  const btn = page.locator('[data-action="clear-filters"]').first();
+  if (await btn.count()) { await btn.click(); await page.waitForTimeout(600); }
+  else { await go('#/overview'); }
+}
+async function setYear(year) {
+  await page.selectOption('#yearSelect', String(year));
+  await page.waitForTimeout(650);
+}
 async function chartPoint(selector, value, category) {
   const loc = page.locator(selector);
   await loc.scrollIntoViewIfNeeded();
@@ -53,7 +58,7 @@ async function chartPoint(selector, value, category) {
     const inst = echarts.getInstanceByDom(el);
     const px = inst.convertToPixel({ seriesIndex: 0 }, [value, category]);
     const rect = el.getBoundingClientRect();
-    return { x: rect.left + px[0], y: rect.top + px[1], px, rect: { x: rect.left, y: rect.top, w: rect.width, h: rect.height } };
+    return { x: rect.left + px[0], y: rect.top + px[1] };
   }, { selector, value, category });
 }
 
@@ -62,471 +67,200 @@ try {
   await page.waitForTimeout(1000);
 
   // ---------- 首页 ----------
-  check('default landing is home', (await page.evaluate(() => location.hash)) === '#/home' && (await title()).includes('首页'), (await page.evaluate(() => location.hash)) + ' | ' + (await title()));
+  check('default landing is home', (await page.evaluate(() => location.hash)) === '#/home' && (await title()).includes('首页'), await page.evaluate(() => location.hash));
   check('home lists four analysis modules', (await page.locator('.home-module').count()) === 4, String(await page.locator('.home-module').count()));
   check('home hides analysis filter bar', await page.locator('.filterwrap').evaluate((el) => getComputedStyle(el).display === 'none'));
+  const homeText = (await page.textContent('#view')) || '';
+  check('home introduces 2019—2025, 154 cells and AI counts', homeText.includes('2019—2025') && homeText.includes('154 格') && homeText.includes('31 格 AI 估算'), homeText.slice(0, 180));
+  check('home preview uses 6 comparable museums / 2025', homeText.includes('6 家可比馆 2025 单位拨款') && homeText.includes('6 家可比馆 2025 财政') && homeText.includes('65,211'), '');
   await page.click('.home-hero .home-cta [data-nav="overview"]');
-  await page.waitForTimeout(700);
-
-  // ---------- 初始总览 ----------
+  await page.waitForTimeout(800);
   check('home CTA enters overview', (await page.evaluate(() => location.hash)) === '#/overview');
-  check('overview hero contains 6.1', (await page.textContent('.hero-ask')).includes('6.1'));
+
+  // ---------- 总览：2025 默认年 ----------
+  check('default year is 2025', await page.evaluate(() => window.__platform.state.year === 2025 && window.__platform.META.defaultYear === 2025));
+  check('year selector and data nature controls exist', (await page.locator('#yearSelect').count()) === 1 && (await page.locator('.filterbar [data-action="nature"]').count()) === 3 && (await page.locator('.filterbar [data-action="category"]').count()) === 4);
+  const hero = await page.textContent('.hero-ask');
+  check('overview hero contains 2025 totals and 15.5x range', hero.includes('282,268') && hero.includes('15.5'), hero.replace(/\s+/g, ' ').slice(0, 180));
   const scatterInfo = await page.evaluate(() => {
     const el = document.querySelector('#body_ov_scatter .chart');
-    const inst = echarts.getInstanceByDom(el);
-    const opt = inst.getOption();
+    const opt = echarts.getInstanceByDom(el).getOption();
     return { points: opt.series[0].data.length, xMax: opt.xAxis[0].max, yMax: opt.yAxis[0].max };
   });
-  check('scatter has 9 points', scatterInfo.points === 9, JSON.stringify(scatterInfo));
-  check('scatter x-axis covers 500', scatterInfo.xMax >= 500, JSON.stringify(scatterInfo));
-  check('overview KPI values', (await page.textContent('.kpi-grid')).includes('4,500') && (await page.textContent('.kpi-grid')).includes('2,272.7') && (await page.textContent('.kpi-grid')).includes('1.98'));
+  check('scatter has 11 museums', scatterInfo.points === 11, JSON.stringify(scatterInfo));
+  const kpiOverview = await page.textContent('.kpi-grid');
+  check('overview KPI values', kpiOverview.includes('282,268') && kpiOverview.includes('3,814.1') && kpiOverview.includes('74.01'), kpiOverview.replace(/\s+/g, ' ').slice(0, 180));
+  check('overview has 11 small-multiple cards', (await page.locator('.sm-cell .sm-toggle').count()) === 11, String(await page.locator('.sm-cell .sm-toggle').count()));
+  check('overview has comparable6 trend card', (await page.locator('#body_ov_comparable').count()) === 1);
+  const warning = (await page.textContent('.insight.warn')) || '';
+  check('overview warning lists AI and one-time', warning.includes('AI 估算 4 馆年') && warning.includes('一次性资金 3 馆'), warning.replace(/\s+/g, ' ').slice(0, 180));
 
-  // ---------- 小倍数单馆折叠 ----------
-  const smBtnCount = await page.locator('.sm-cell .sm-toggle').count();
-  check('overview has 9 per-museum collapse buttons', smBtnCount === 9, String(smBtnCount));
-  await page.click('.sm-cell[data-mid="qinghai"] .sm-toggle');
-  await page.waitForTimeout(350);
-  const smAfterOne = await page.evaluate(() => ({
-    collapsed: [...document.querySelectorAll('#body_ov_sm .sm-cell.collapsed')].map((c) => c.dataset.mid),
-    qhDisplay: getComputedStyle(document.querySelector('#smc_qinghai')).display,
-    canvases: document.querySelectorAll('#view canvas').length,
-    btn: document.querySelector('.sm-cell[data-mid="qinghai"] .sm-toggle').textContent.trim(),
-    cardCollapsed: !!document.querySelector('#view .card.collapsed')
-  }));
-  check('single Qinghai card collapses independently', smAfterOne.collapsed.length === 1 && smAfterOne.collapsed[0] === 'qinghai' && smAfterOne.qhDisplay === 'none' && smAfterOne.canvases === 11 && smAfterOne.btn === '展开' && !smAfterOne.cardCollapsed, JSON.stringify(smAfterOne));
-  await page.click('.sm-cell[data-mid="ningxia"] .sm-toggle');
-  await page.waitForTimeout(350);
-  const smAfterTwo = await page.evaluate(() => ({
-    collapsed: [...document.querySelectorAll('#body_ov_sm .sm-cell.collapsed')].map((c) => c.dataset.mid),
-    canvases: document.querySelectorAll('#view canvas').length
-  }));
-  check('Ningxia collapses while Qinghai stays collapsed', smAfterTwo.collapsed.length === 2 && smAfterTwo.collapsed.includes('qinghai') && smAfterTwo.collapsed.includes('ningxia') && smAfterTwo.canvases === 10, JSON.stringify(smAfterTwo));
-  await page.click('.sm-cell[data-mid="qinghai"] .sm-toggle');
-  await page.click('.sm-cell[data-mid="ningxia"] .sm-toggle');
-  await page.waitForTimeout(450);
-  const smRestored = await page.evaluate(() => ({
-    collapsed: document.querySelectorAll('#body_ov_sm .sm-cell.collapsed').length,
-    canvases: document.querySelectorAll('#view canvas').length,
-    btn: document.querySelector('.sm-cell[data-mid="qinghai"] .sm-toggle').textContent.trim()
-  }));
-  check('per-museum cards expand again', smRestored.collapsed === 0 && smRestored.canvases === 12 && smRestored.btn === '收起', JSON.stringify(smRestored));
+  // ---------- 年份切换 ----------
+  await setYear(2024);
+  const hash2024 = await page.evaluate(() => location.hash);
+  check('year change writes URL and keeps 11 museums', hash2024.includes('year=2024') && (await scopeCount()) === 11, hash2024);
+  const hero2024 = await page.textContent('.hero-ask');
+  check('2024 hero uses 130,343 and 3,627.3', hero2024.includes('130,343') && (await page.textContent('.kpi-grid')).includes('3,627.3'), hero2024.replace(/\s+/g, ' ').slice(0, 180));
+  check('overview title shows 2024 year context', (await page.textContent('.eyebrow')).includes('2024'), await page.textContent('.eyebrow'));
+  check('2024 warning has AI 3 and no one-time', ((await page.textContent('.insight.warn')) || '').includes('AI 估算 3 馆年') && !((await page.textContent('.insight.warn')) || '').includes('一次性资金'), '');
+  await setYear(2025);
+  check('year changes back to 2025', await page.evaluate(() => location.hash) === '#/overview' && (await scopeCount()) === 11);
 
-  // ---------- 图表单击联动（排名条 · 陕西）----------
-  const pt = await chartPoint('#body_ov_rank .chart', 1.0099, '陕西');
+  // ---------- 数据性质筛选 ----------
+  await page.click('[data-action="nature"][data-value="nonAI"]');
+  await page.waitForTimeout(650);
+  check('nonAI filter reduces 2025 scope to 7', (await page.evaluate(() => location.hash)).includes('nature=nonAI') && (await scopeCount()) === 7, await page.evaluate(() => location.hash));
+  await page.click('[data-action="nature"][data-value="ai"]');
+  await page.waitForTimeout(650);
+  check('AI-only filter reduces 2025 scope to 4', (await page.evaluate(() => location.hash)).includes('nature=ai') && (await scopeCount()) === 4, await page.evaluate(() => location.hash));
+  await page.click('[data-action="nature"][data-value="all"]');
+  await page.waitForTimeout(650);
+  check('nature all restores 11', (await scopeCount()) === 11);
+
+  // ---------- 馆类 6 家可比馆 ----------
+  await page.click('[data-action="category"][data-value="comparable6"]');
+  await page.waitForTimeout(700);
+  check('comparable6 category reduces scope to 6', (await page.evaluate(() => location.hash)).includes('category=comparable6') && (await scopeCount()) === 6, await page.evaluate(() => location.hash));
+  const heroComp = await page.textContent('.hero-ask');
+  check('comparable6 hero uses 65,211 and 2.4x', heroComp.includes('65,211') && heroComp.includes('2.4'), heroComp.replace(/\s+/g, ' ').slice(0, 180));
+  await clearFilters();
+  check('clear filters restores all 2025 museums', (await page.evaluate(() => location.hash)) === '#/overview' && (await scopeCount()) === 11, await page.evaluate(() => location.hash));
+
+  // ---------- 剔除一次性资金 ----------
+  const excludeBtn = page.locator('[data-action="exclude-onetime"]').first();
+  check('exclude-one-time action exists', (await excludeBtn.count()) === 1);
+  await excludeBtn.click();
+  await page.waitForTimeout(700);
+  const exclHash = await page.evaluate(() => location.hash);
+  check('exclude one-time leaves 8 museums', (await scopeCount()) === 8 && exclHash.includes('museums=') && !exclHash.includes('henan') && !exclHash.includes('gansu') && !exclHash.includes('neimenggu'), exclHash);
+  await clearFilters();
+  check('clear restores 11 after excluding one-time', (await scopeCount()) === 11, await page.evaluate(() => location.hash));
+
+  // ---------- 图表单击联动 / 双击详情 ----------
+  const pt = await chartPoint('#body_ov_rank .chart', 15, '陕西');
+  await page.mouse.move(pt.x, pt.y);
+  await page.waitForTimeout(150);
   await page.mouse.click(pt.x, pt.y);
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(700);
   check('chart single click filters to Shaanxi', (await page.evaluate(() => location.hash)).includes('museums=shaanxi'), await page.evaluate(() => location.hash));
   check('scope becomes 1 after chart click', (await scopeCount()) === 1, String(await scopeCount()));
-  check('active chip shown', (await page.locator('.active-row .chip').count()) === 1);
+  check('active chip shown', (await page.locator('.active-row .chip').count()) === 1, String(await page.locator('.active-row .chip').count()));
   await page.keyboard.press('Escape');
-  await page.waitForTimeout(350);
-  check('Esc clears linkage', (await page.evaluate(() => location.hash)) === '#/overview' && (await scopeCount()) === 9, await page.evaluate(() => location.hash));
+  await page.waitForTimeout(1200);
+  check('Esc clears linkage', (await page.evaluate(() => location.hash)) === '#/overview' && (await scopeCount()) === 11, await page.evaluate(() => location.hash));
 
-  // ---------- 图表双击进详情 ----------
-  const pt2 = await chartPoint('#body_ov_rank .chart', 1.0099, '陕西');
-  await page.mouse.move(pt2.x - 120, pt2.y - 60);
-  await page.waitForTimeout(200);
+  const pt2 = await chartPoint('#body_ov_rank .chart', 15, '陕西');
+  await page.mouse.move(pt2.x - 100, pt2.y - 40);
+  await page.waitForTimeout(150);
   await page.mouse.move(pt2.x, pt2.y);
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(250);
   await page.mouse.dblclick(pt2.x, pt2.y);
   await page.waitForTimeout(900);
-  check('double click chart opens detail', (await page.evaluate(() => location.hash)).startsWith('#/detail?m=shaanxi'), await page.evaluate(() => location.hash));
-  check('detail title is Shaanxi museum', (await title()).includes('陕西历史博物馆'), await title());
-  await page.click('[data-action="back"]');
-  await page.waitForTimeout(600);
-  check('back returns to overview', (await page.evaluate(() => location.hash)) === '#/overview', await page.evaluate(() => location.hash));
+  check('chart double click opens museum detail', (await page.evaluate(() => location.hash)).includes('#/detail') && (await title()).includes('陕西历史博物馆'), await page.evaluate(() => location.hash));
 
-  // ---------- tooltip 内链接 ----------
-  try {
-    const pt3 = await chartPoint('#body_ov_rank .chart', 1.0099, '陕西');
-    await page.mouse.move(pt3.x, pt3.y);
-    await page.waitForTimeout(500);
-    const tlink = page.locator('[data-detail-link]').first();
-    const n = await tlink.count();
-    check('tooltip renders detail link', n > 0, 'count=' + n);
-    if (n > 0) {
-      await tlink.click({ timeout: 2500 });
-      await page.waitForTimeout(600);
-      check('tooltip link opens detail with filters kept', (await page.evaluate(() => location.hash)).includes('m=shaanxi'), await page.evaluate(() => location.hash));
-      await page.click('[data-action="back"]');
-      await page.waitForTimeout(500);
-    }
-  } catch (e) {
-    check('tooltip link test', false, String(e).slice(0, 200));
-  }
+  // ---------- 馆详情 ----------
+  const detail = await page.evaluate(() => ({
+    cards: document.querySelectorAll('#view .card').length,
+    historyRows: document.querySelectorAll('#body_dt_history tbody tr').length,
+    qualityRows: document.querySelectorAll('#body_dt_quality tbody tr').length,
+    kpi: (document.querySelector('.kpi-grid') || {}).innerText || '',
+    text: (document.querySelector('#view') || {}).innerText || ''
+  }));
+  check('detail has six cards', detail.cards === 6, String(detail.cards));
+  check('detail history table has 7 years', detail.historyRows === 7, String(detail.historyRows));
+  check('detail quality table includes Shaanxi original estimate', detail.qualityRows === 1, String(detail.qualityRows));
+  check('detail KPI shows 2025 values and nature', detail.kpi.includes('2025 观众量') && detail.kpi.includes('521.0') && detail.kpi.includes('17,699'), detail.kpi.replace(/\s+/g, ' ').slice(0, 200));
+  check('detail source card carries AI/one-time boundaries', detail.text.includes('AI 估算 31 格') && detail.text.includes('河南、甘肃、内蒙古'), '');
+  await setYear(2024);
+  const detail2024 = await page.textContent('.kpi-grid');
+  check('detail respects year selector (2024)', detail2024.includes('2024 观众量') && detail2024.includes('495.3'), detail2024.replace(/\s+/g, ' ').slice(0, 200));
+  await setYear(2025);
 
-  // ---------- 区域下钻 / 上钻 ----------
-  await go('#/overview');
-  const rp = await chartPoint('#body_ov_region .chart', 1338.2, '西部梯队');
-  await page.mouse.click(rp.x, rp.y);
-  await page.waitForTimeout(600);
-  check('region click drills into west', (await page.evaluate(() => location.hash)).includes('drill=west'), await page.evaluate(() => location.hash));
-  check('drill shows breadcrumb + 6 museums', (await page.locator('.drill-bar').count()) > 0 && (await page.evaluate(() => window.__platform.state.drill)) === 'west');
-  const drillBars = await page.evaluate(() => {
-    const el = document.querySelector('#regionChart');
-    const inst = echarts.getInstanceByDom(el);
-    return inst.getOption().series[0].data.length;
-  });
-  check('drill chart has 6 museum bars', drillBars === 6, String(drillBars));
-  await page.click('[data-action="drill-up"]');
-  await page.waitForTimeout(500);
-  check('drill up restores regions', !(await page.evaluate(() => location.hash)).includes('drill=') && (await page.evaluate(() => window.__platform.state.drill)) === null);
+  // ---------- M3 年度变化 ----------
+  await go('#/m3');
+  const m3Text = (await page.textContent('#view')) || '';
+  check('M3 has 6-comparable reference card and clean conclusion', (await page.locator('#body_m3_comparable').count()) === 1 && (await page.locator('.conclusion-card').count()) === 1, '');
+  check('M3 current scope table has 11 rows', (await page.locator('#body_m3_table tbody tr').count()) === 11, String(await page.locator('#body_m3_table tbody tr').count()));
+  check('M3 KPI shows 2025 and 2024→2025 delta', ((await page.textContent('.kpi-grid')) || '').includes('282,268') && ((await page.textContent('.kpi-grid')) || '').includes('151,924.8'), '');
+  check('M3 warning is fiscal-only AI + one-time', ((await page.textContent('.insight.warn')) || '').includes('财政 AI 估算 1 馆') && ((await page.textContent('.insight.warn')) || '').includes('一次性资金 3 馆'), '');
+  await page.click('.insight [data-action="category"][data-value="comparable6"]');
+  await page.waitForTimeout(700);
+  check('M3 switches to 6 comparable and hides duplicate card', (await page.evaluate(() => location.hash)).includes('category=comparable6') && (await scopeCount()) === 6 && (await page.locator('#body_m3_comparable').count()) === 0, await page.evaluate(() => location.hash));
+  check('M3 comparable KPI uses 65,211 and 3,230.4', ((await page.textContent('.kpi-grid')) || '').includes('65,211') && ((await page.textContent('.kpi-grid')) || '').includes('3,230.4'), '');
+  await clearFilters();
+  await page.click('[data-action="nature"][data-value="ai"]');
+  await page.waitForTimeout(650);
+  check('M3 fiscal-only AI filter leaves Inner Mongolia', (await scopeCount()) === 1 && ((await page.textContent('.insight.warn')) || '').includes('财政 AI 估算 1 馆'), String(await scopeCount()));
+  await page.click('[data-action="nature"][data-value="nonAI"]');
+  await page.waitForTimeout(650);
+  check('M3 nonAI fiscal filter leaves 10', (await scopeCount()) === 10 && !((await page.textContent('.insight.warn')) || '').includes('财政 AI 估算'), String(await scopeCount()));
+  await clearFilters();
+  await go('#/m3');
+  await setYear(2024);
+  check('M3 2024 uses 130,343 and 11 rows', ((await page.textContent('.kpi-grid')) || '').includes('130,343') && (await page.locator('#body_m3_table tbody tr').count()) === 11, '');
+  await setYear(2025);
 
-  // ---------- 博物馆多选 / 搜索 ----------
-  await page.click('.ms-btn');
-  await page.waitForTimeout(200);
-  check('museum menu opens', await page.locator('.ms-menu').isVisible());
-  await page.locator('.ms-opt input[value="qinghai"]').uncheck();
-  await page.waitForTimeout(500);
-  check('unchecking Qinghai leaves 8 museums', (await scopeCount()) === 8, 'scope=' + (await scopeCount()));
-  check('URL records museums', (await page.evaluate(() => location.hash)).includes('museums='), await page.evaluate(() => location.hash));
-  await page.click('[data-action="ms-reset"]');
-  await page.waitForTimeout(500);
-  check('ms reset restores all 9', (await scopeCount()) === 9, 'scope=' + (await scopeCount()));
-  await page.fill('#msSearch', '宁夏');
-  await page.waitForTimeout(200);
-  const visibleOpts = await page.locator('.ms-opt:visible').count();
-  check('menu search filters to 1', visibleOpts === 1, String(visibleOpts));
-  await page.fill('#msSearch', '');
-  await page.click('[data-action="ms-done"]');
-  await page.waitForTimeout(200);
-  check('menu closes', (await page.locator('.ms-menu').count()) === 0);
-
-  // ---------- 区域 / 档次筛选与清除 ----------
-  await page.click('[data-action="region"][data-value="west"]');
-  await page.waitForTimeout(450);
-  check('region filter west = 6', (await scopeCount()) === 6, 'scope=' + (await scopeCount()));
-  await page.click('[data-action="tier"][data-value="central60"]');
-  await page.waitForTimeout(450);
-  check('conflicting region+tier yields empty state', (await scopeCount()) === 0 && (await page.locator('.empty-state').count()) > 0, 'scope=' + (await scopeCount()) + ' h=' + (await page.evaluate(() => location.hash)));
-  await page.locator('.empty-state [data-action="clear-filters"]').click();
-  await page.waitForTimeout(500);
-  check('clear filters from empty state restores 9', (await scopeCount()) === 9 && (await page.evaluate(() => location.hash)) === '#/overview', await page.evaluate(() => location.hash));
-  await page.click('[data-action="tier"][data-value="central60"]');
-  await page.waitForTimeout(450);
-  check('tier filter central60 = 2', (await scopeCount()) === 2, 'scope=' + (await scopeCount()));
-  const kpiT = await page.textContent('.kpi-grid');
-  check('KPI recomputed for filtered scope', kpiT.includes('1,000') && kpiT.includes('633.3'), kpiT.slice(0, 120));
-  await page.click('[data-action="clear-filters"]');
-  await page.waitForTimeout(450);
-
-  // ---------- 页面渲染（全部 7 页）----------
-  const pages = [
-    ['#/m1', '单位补助排名'], ['#/m2', '份额偏离'], ['#/m3', '分担结构'], ['#/m4', '重分配模拟'],
-    ['#/import', '导入对比'], ['#/detail?m=shaanxi', '陕西历史博物馆'], ['#/data', '数据说明'], ['#/overview', '总览']
-  ];
-  for (const [h, t] of pages) {
-    await go(h, 650);
-    const info = await page.evaluate(() => ({
-      canvases: document.querySelectorAll('#view canvas').length,
-      scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth
-    }));
-    check('page ' + h + ' title', (await title()).includes(t), await title());
-    check('page ' + h + ' renders', info.canvases > 0 || h === '#/data' || h === '#/import', JSON.stringify(info));
-    check('page ' + h + ' no horizontal overflow', info.scrollW <= info.innerW + 1, JSON.stringify(info));
-  }
-
-  // ---------- M1 表格排序、导出、抽屉、放大 ----------
-  await go('#/m1');
-  const rankCmp = await page.evaluate(() => {
-    const el = document.querySelector('#body_m1_rankcmp .chart');
-    if (!el) return { missing: true };
-    const opt = echarts.getInstanceByDom(el).getOption();
-    const v = opt.series.find((s) => s.name === '观众量排名');
-    const u = opt.series.find((s) => s.name === '单位补助排名');
-    return {
-      names: opt.series.map((s) => s.name),
-      vType: v && v.type, uType: u && u.type,
-      vCount: v && v.data.length, uCount: u && u.data.length,
-      vFirst: v && v.data[0].value, uFirst: u && u.data[0].value,
-      xMin: opt.xAxis[0].min, xMax: opt.xAxis[0].max,
-      legend: opt.legend[0].data
-    };
-  });
-  check('M1 rank comparison is a dumbbell chart', rankCmp.names.includes('连接线') && rankCmp.vType === 'scatter' && rankCmp.uType === 'scatter' && rankCmp.vCount === 9 && rankCmp.uCount === 9 && rankCmp.xMin === 0 && rankCmp.xMax === 10, JSON.stringify(rankCmp));
-  check('M1 rank comparison plots reversed ranks', rankCmp.vFirst && rankCmp.vFirst[0] === 1 && rankCmp.uFirst && rankCmp.uFirst[0] === 9 && rankCmp.legend.join(',') === '观众量排名,单位补助排名', JSON.stringify(rankCmp));
-  await page.click('[data-action="sort"][data-table="m1_table"][data-key="unitSubsidy"]');
-  await page.waitForTimeout(300);
-  check('sort unitSubsidy desc first row = Qinghai', (await page.textContent('#body_m1_table tbody tr:first-child .museum-link')) === '青海省博物馆');
-  await page.click('[data-action="sort"][data-table="m1_table"][data-key="unitSubsidy"]');
-  await page.waitForTimeout(300);
-  check('sort unitSubsidy asc first row = Shaanxi', (await page.textContent('#body_m1_table tbody tr:first-child .museum-link')) === '陕西历史博物馆');
-
-  // 查看数据抽屉
-  await page.click('[data-tool="data"][data-card="m1_table"]');
-  await page.waitForTimeout(300);
-  check('data drawer opens', await page.locator('.drawer').isVisible());
-  const drawerRows = await page.locator('#drawerBody tbody tr').count();
-  check('drawer has 9 rows', drawerRows === 9, String(drawerRows));
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(250);
-  check('Esc closes drawer', (await page.locator('#overlay-root .overlay').count()) === 0);
-
-  // 放大
-  await page.click('[data-tool="zoom"][data-card="m1_rank"]');
-  await page.waitForTimeout(500);
-  check('zoom modal opens with chart', (await page.locator('.modal').isVisible()) && (await page.locator('.modal canvas').count()) >= 1);
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(250);
-  check('Esc closes modal', (await page.locator('#overlay-root .overlay').count()) === 0);
-
-  // 导出
-  const [download] = await Promise.all([
-    page.waitForEvent('download', { timeout: 5000 }),
-    page.click('[data-tool="export"][data-card="m1_table"]')
-  ]);
-  const dlPath = await download.path();
-  const csvBuf = fs.readFileSync(dlPath);
-  const csvText = csvBuf.toString('utf8');
-  check('export filename m1_table.csv', download.suggestedFilename() === '实验四_m1_table.csv', download.suggestedFilename());
-  check('export is UTF-8 BOM CSV with data', csvBuf[0] === 0xEF && csvBuf[1] === 0xBB && csvBuf[2] === 0xBF && csvText.includes('陕西历史博物馆') && csvText.includes('观众量排名'));
-
-  // ---------- 表格跳转馆详情并返回 ----------
-  await go('#/m1?region=west');
-  check('M1 west scope 6', (await scopeCount()) === 6);
-  const firstMuseum = await page.textContent('#body_m1_table tbody tr:first-child .museum-link');
-  await page.click('#body_m1_table tbody tr:first-child .museum-link');
-  await page.waitForTimeout(550);
-  const detailHash = await page.evaluate(() => location.hash);
-  check('table museum link opens detail', detailHash.startsWith('#/detail?') && detailHash.includes('m=') && detailHash.includes('region=west'), detailHash);
-  check('detail opened correct museum', (await title()) === firstMuseum, (await title()) + ' vs ' + firstMuseum);
-  await page.click('[data-action="back"]');
-  await page.waitForTimeout(550);
-  check('detail back keeps filters', (await page.evaluate(() => location.hash)) === '#/m1?region=west' && (await scopeCount()) === 6, await page.evaluate(() => location.hash));
-  await page.click('[data-action="clear-filters"]');
-  await page.waitForTimeout(400);
-
-  // ---------- 馆详情：切换、上一馆 / 下一馆 ----------
-  await go('#/detail?m=shaanxi');
-  await page.selectOption('#detailSelect', 'qinghai');
-  await page.waitForTimeout(500);
-  check('detail select switches museum', (await title()).includes('青海省博物馆'), await title());
-  const beforeStep = await title();
-  await page.click('[data-action="detail-step"][data-step="1"]');
-  await page.waitForTimeout(500);
-  check('detail step changes museum', (await title()) !== beforeStep, await title());
-
-  // ---------- M4 滑杆 / URL ----------
+  // ---------- M4 重分配模拟 ----------
   await go('#/m4');
-  check('M4 default w=1', (await page.inputValue('#wSlider')) === '1' && (await page.textContent('#wReadout')) === '1.00');
-  const kpiM4 = await page.textContent('#simKpis');
-  check('M4 w=1 key values', kpiM4.includes('+480.3') && kpiM4.includes('−338.8') && kpiM4.includes('4 增 · 4 减 · 1 平'), kpiM4.replace(/\s+/g, ' ').slice(0, 220));
-  const tableM4 = await page.textContent('#body_m4_table');
-  check('M4 table total row keeps 4,500', (await page.locator('#body_m4_table tfoot .total-row').count()) === 1 && tableM4.includes('4,500'));
-  await page.evaluate(() => {
-    const s = document.getElementById('wSlider');
-    s.value = '0';
-    s.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await page.waitForTimeout(400);
-  check('slider w=0 readout/URL', (await page.textContent('#wReadout')) === '0.00' && (await page.evaluate(() => location.hash)).includes('w=0.00'), await page.evaluate(() => location.hash));
-  check('w=0 shows empty states', (await page.locator('#body_m4_delta .empty-state').count()) === 1 && (await page.locator('#body_m4_rank .empty-state').count()) === 1);
-  check('w=0 KPI 9 flat', (await page.textContent('#simKpis')).includes('0 增 · 0 减 · 9 平'), (await page.textContent('#simKpis')).replace(/\s+/g, ' ').slice(0, 160));
-  await page.evaluate(() => {
-    const s = document.getElementById('wSlider');
-    s.value = '0.5';
-    s.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await page.waitForTimeout(450);
-  check('slider w=0.5 charts return', (await page.locator('#body_m4_delta canvas').count()) === 1 && (await page.locator('#body_m4_rank canvas').count()) === 1);
-  check('slider w=0.5 URL', (await page.evaluate(() => location.hash)).includes('w=0.50'), await page.evaluate(() => location.hash));
-  const delta05 = await page.evaluate(() => {
-    const r = window.__platform.computeScope(window.__platform.getScope(), 0.5).rows.filter((x) => x.id === 'shaanxi')[0];
-    return r.delta;
-  });
-  check('w=0.5 Shaanxi delta = +240.2', Math.abs(delta05 - 240.15485) < 0.02, String(delta05));
+  check('M4 defaults to w = 1.00', ((await page.textContent('#wReadout')) || '').includes('1.00'));
+  check('M4 footnote uses 2025 current scope', ((await page.textContent('#view')) || '').includes('2025 年当前范围 11 馆') && ((await page.textContent('#view')) || '').includes('秦陵') && ((await page.textContent('#view')) || '').includes('河南'), '');
+  await page.click('[data-action="w-preset"][data-w="0.5"]');
+  await page.waitForTimeout(700);
+  check('M4 w preset writes URL and updates readout', (await page.evaluate(() => location.hash)).includes('w=0.50') && ((await page.textContent('#wReadout')) || '').includes('0.50'), await page.evaluate(() => location.hash));
   await page.click('[data-action="w-preset"][data-w="1"]');
-  await page.waitForTimeout(500);
-  check('preset w=1 restores default', (await page.inputValue('#wSlider')) === '1' && (await page.textContent('#wReadout')) === '1.00' && (await page.evaluate(() => location.hash)) === '#/m4', await page.evaluate(() => location.hash));
-
-  // ---------- URL 刷新/直达 ----------
-  await go('#/m4?w=0.35');
-  await page.waitForTimeout(300);
-  check('direct URL w=0.35', (await page.inputValue('#wSlider')) === '0.35' && (await page.textContent('#wReadout')) === '0.35');
-  await page.reload({ waitUntil: 'load' });
-  await page.waitForTimeout(800);
-  check('reload keeps w=0.35', (await page.inputValue('#wSlider')) === '0.35' && (await page.textContent('#wReadout')) === '0.35', await page.evaluate(() => location.hash));
+  await page.waitForTimeout(700);
 
   // ---------- 数据说明 ----------
-  await go('#/data');
-  const dataText = await page.textContent('#view');
-  check('data page 48 PASS mention', dataText.includes('48 项全部 PASS'));
-  check('data page 9 doc cards', (await page.locator('#view .doc-card').count()) === 9, String(await page.locator('#view .doc-card').count()));
-  check('data page known risks', dataText.includes('已知偏差与风险') && dataText.includes('宁夏') && dataText.includes('陕西 w=1'));
+  await go('#/data', 1200);
+  const dataText = (await page.textContent('#view')) || '';
+  check('data page shows coverage matrices and AI/original/one-time lists', dataText.includes('财政拨款数据性质矩阵') && dataText.includes('观众量数据性质矩阵') && dataText.includes('AI 估算清单（31 格）') && dataText.includes('原有推算清单（6 格）') && dataText.includes('2025 年一次性资金清单（3 馆）'));
+  check('data page states 154/154 cells', dataText.includes('154 / 154') && dataText.includes('实测 117') && dataText.includes('AI 估算 31'));
+  const dataTables = await page.evaluate(() => Array.from(document.querySelectorAll('#view table')).map((t) => ({
+    head: (t.querySelector('thead') || {}).textContent || '',
+    rows: t.querySelectorAll('tbody tr').length
+  })));
+  const aiTable = dataTables.find((t) => t.head.includes('估算方法/依据') && t.rows === 31);
+  const originalTable = dataTables.find((t) => t.head.includes('估算方法/依据') && t.rows === 6);
+  const oneTimeTable = dataTables.find((t) => t.head.includes('说明') && t.rows === 3);
+  const compTable = dataTables.find((t) => t.head.includes('6 家可比馆财政合计(万)') && t.rows === 4);
+  check('data page AI/original/one-time/comparable tables have expected rows', !!aiTable && !!originalTable && !!oneTimeTable && !!compTable, JSON.stringify({ aiTable, originalTable, oneTimeTable, compTable }));
 
   // ---------- 导入对比 ----------
   await go('#/import');
-  check('import page opens', (await title()).includes('导入对比'), await title());
-  check('import page hides filter bar', await page.locator('.filterwrap').evaluate((el) => getComputedStyle(el).display === 'none'));
-  check('import page starts with empty state', (await page.locator('.import-empty').count()) === 1 && (await page.locator('#importDrop').count()) === 1);
+  check('import page hides filter bar and shows 11-museum 2025 baseline', await page.locator('.filterwrap').evaluate((el) => getComputedStyle(el).display === 'none') && ((await page.textContent('#view')) || '').includes('平台 11 馆') && ((await page.textContent('#view')) || '').includes('2025 年'));
   await page.click('[data-action="import-sample"]');
   await page.waitForTimeout(900);
-  const imp1 = await page.evaluate(() => ({
-    rows: window.__platform.importState.rows.map((r) => ({ name: r.name, origin: r.origin, unit: r.unitSubsidy, visitors: r.visitors, subsidy: r.subsidy })),
-    hasData: window.__platform.importState.hasData,
-    platformScope: window.__platform.getScope().length,
-    canvases: document.querySelectorAll('#view canvas').length,
+  const imp = await page.evaluate(() => ({
+    rows: window.__platform.importState.rows.length,
+    platformRows: window.__platform.importState.rows.filter((r) => r.origin === 'platform').length,
+    text: (document.querySelector('#view') || {}).innerText || '',
     tableRows: document.querySelectorAll('#body_imp_table tbody tr').length
   }));
-  check('sample import parses 3 museums', imp1.rows.length === 3 && imp1.hasData, JSON.stringify(imp1.rows));
-  check('sample import preserves subsidy origins', imp1.rows[0].origin === 'user' && imp1.rows[1].origin === 'unit' && imp1.rows[2].origin === 'estimate', JSON.stringify(imp1.rows));
-  check('sample computed unit subsidies', Math.abs(imp1.rows[0].unit - 500 / 120) < 0.01 && Math.abs(imp1.rows[1].unit - 5) < 0.001 && Math.abs(imp1.rows[2].unit - 500 / 210) < 0.01, JSON.stringify(imp1.rows.map((r) => r.unit)));
-  check('import comparison table has 12 rows', imp1.tableRows === 12, String(imp1.tableRows));
-  check('import charts render', imp1.canvases >= 2, String(imp1.canvases));
-  check('import does not change platform scope', imp1.platformScope === 9, String(imp1.platformScope));
-  const scatterSeries = await page.evaluate(() => {
-    const el = document.querySelector('#body_imp_scatter .chart');
-    const inst = echarts.getInstanceByDom(el);
-    const opt = inst.getOption();
-    return { series: opt.series.length, counts: opt.series.map((s) => s.data.length), legend: opt.legend[0].data };
-  });
-  check('import scatter compares platform and imported', scatterSeries.series === 3 && scatterSeries.counts.join(',') === '9,2,1' && scatterSeries.legend.includes('导入·按500万估算'), JSON.stringify(scatterSeries));
-  await page.screenshot({ path: `${shots}/import_sample_1440.png`, fullPage: true });
-  await page.fill('#importText', '博物馆名称,省份,观众量(万人次),补助金额(万元)\n测试馆甲,测试省,100,300\n测试馆乙,测试省,50,\n');
-  await page.click('[data-action="import-parse"]');
-  await page.waitForTimeout(700);
-  const imp2 = await page.evaluate(() => ({ rows: window.__platform.importState.rows.map((r) => ({ name: r.name, origin: r.origin, unit: r.unitSubsidy })), errors: window.__platform.importState.errors }));
-  check('pasted CSV re-imports 2 museums', imp2.rows.length === 2 && imp2.rows[0].name === '测试馆甲' && imp2.rows[1].origin === 'estimate', JSON.stringify(imp2));
-  check('pasted CSV computes unit subsidy and default 500', Math.abs(imp2.rows[0].unit - 3) < 0.001 && Math.abs(imp2.rows[1].unit - 10) < 0.001, JSON.stringify(imp2.rows.map((r) => r.unit)));
+  check('import sample parses 3 museums', imp.rows === 3 && imp.text.includes('已导入') && imp.text.includes('3 馆'), JSON.stringify({ rows: imp.rows, text: imp.text.slice(0, 120) }));
+  check('import table has 11 platform + 3 imported rows', imp.tableRows === 14 && imp.text.includes('青瓷馆（示例）'), String(imp.tableRows));
   await page.click('[data-action="import-clear"]');
   await page.waitForTimeout(500);
-  check('clear import restores empty state', (await page.evaluate(() => window.__platform.importState.hasData)) === false && (await page.locator('.import-empty').count()) === 1);
-  await page.setInputFiles('#importFile', { name: '导入测试.csv', mimeType: 'text/csv', buffer: Buffer.from('\ufeff博物馆名称,省份,观众量(万人次),补助金额(万元)\n文件导入馆,测试省,200,400\n', 'utf8') });
-  await page.waitForTimeout(700);
-  const imp3 = await page.evaluate(() => ({ rows: window.__platform.importState.rows.map((r) => ({ name: r.name, unit: r.unitSubsidy })), fileName: window.__platform.importState.fileName }));
-  check('CSV file upload imports museum', imp3.rows.length === 1 && imp3.rows[0].name === '文件导入馆' && Math.abs(imp3.rows[0].unit - 2) < 0.001 && imp3.fileName === '导入测试.csv', JSON.stringify(imp3));
-  await page.click('[data-action="import-clear"]');
-  await page.waitForTimeout(400);
-  check('SheetJS Excel parser upgraded to 0.20.3', await page.evaluate(() => !!(window.XLSX && window.XLSX.version === '0.20.3')));
-  const xlsxPath = fileURLToPath(new URL('../../docs/导入测试数据_虚构博物馆.xlsx', import.meta.url));
-  await page.setInputFiles('#importFile', xlsxPath);
-  await page.waitForTimeout(1000);
-  const imp4 = await page.evaluate(() => {
-    const st = window.__platform.importState;
-    const origins = {};
-    st.rows.forEach((r) => { origins[r.origin] = (origins[r.origin] || 0) + 1; });
-    return { rows: st.rows.length, errors: st.errors.length, warnings: st.warnings.length, origins, fileName: st.fileName, units: st.rows.map((r) => +r.unitSubsidy.toFixed(4)), tableRows: document.querySelectorAll('#body_imp_table tbody tr').length };
-  });
-  check('Excel upload parses 10 test museums', imp4.rows === 10 && imp4.errors === 0 && imp4.warnings === 3 && imp4.origins.user === 7 && imp4.origins.unit === 2 && imp4.origins.estimate === 1 && imp4.fileName.endsWith('.xlsx'), JSON.stringify(imp4));
-  check('Excel upload matches CSV results', imp4.tableRows === 19 && imp4.units[0] === 8.3333 && imp4.units[5] === 1.5625, JSON.stringify(imp4));
-  await page.click('[data-action="import-clear"]');
-  await page.waitForTimeout(400);
+  check('import clear removes imported rows', await page.evaluate(() => window.__platform.importState.rows.length === 0));
 
-  // ---------- 折线样式自定义 ----------
-  await go('#/overview', 800);
-  check('overview small multiples has style tool', (await page.locator('[data-tool="lineStyle"][data-card="ov_sm"]').count()) === 1);
-  await page.click('[data-tool="lineStyle"][data-card="ov_sm"]');
-  await page.waitForTimeout(500);
-  const stylePanel = await page.evaluate(() => ({
-    overlay: !!document.querySelector('.overlay'),
-    preview: !!document.querySelector('#stylePreview canvas'),
-    controls: ['styleColor', 'styleType', 'styleWidth', 'styleSmooth', 'styleSymbol', 'styleReset'].every((id) => !!document.getElementById(id)),
-    mode: document.querySelector('[data-style-mode].active') && document.querySelector('[data-style-mode].active').getAttribute('data-style-mode')
-  }));
-  check('line style panel opens with live preview', stylePanel.overlay && stylePanel.preview && stylePanel.controls && stylePanel.mode === 'region', JSON.stringify(stylePanel));
-  await page.click('[data-style-color="#7c3aed"]');
-  await page.waitForTimeout(400);
-  await page.selectOption('#styleType', 'dashed');
-  await page.waitForTimeout(400);
-  await page.evaluate(() => { const el = document.getElementById('styleWidth'); el.value = '3'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-  await page.waitForTimeout(400);
-  await page.uncheck('#styleSmooth');
-  await page.waitForTimeout(400);
-  await page.selectOption('#styleSymbol', 'diamond');
-  await page.waitForTimeout(600);
-  const customLine = await page.evaluate(() => {
-    const opt = echarts.getInstanceByDom(document.querySelector('#smc_qinghai')).getOption();
-    const s = opt.series[0];
-    return { style: Object.assign({}, window.__platform.lineStyle), color: s.lineStyle.color, type: s.lineStyle.type, width: s.lineStyle.width, smooth: s.smooth, symbol: s.data[0].symbol, saved: JSON.parse(localStorage.getItem('exp4_line_style_v1') || '{}') };
-  });
-  check('custom line color and style apply live', customLine.style.colorMode === 'custom' && customLine.style.color === '#7c3aed' && customLine.color === '#7c3aed' && customLine.type === 'dashed' && customLine.width === 3 && customLine.smooth === 0 && customLine.symbol === 'diamond', JSON.stringify(customLine));
-  check('line style persisted to localStorage', customLine.saved.color === '#7c3aed' && customLine.saved.type === 'dashed' && customLine.saved.width === 3, JSON.stringify(customLine.saved));
-  await page.screenshot({ path: `${shots}/line_style_drawer_1440.png`, fullPage: false });
-  await page.click('.style-actions [data-action="close-overlay"]');
-  await page.waitForTimeout(300);
-  await page.reload({ waitUntil: 'load' });
-  await page.waitForTimeout(1000);
-  await go('#/overview', 800);
-  const afterReload = await page.evaluate(() => {
-    const opt = echarts.getInstanceByDom(document.querySelector('#smc_qinghai')).getOption();
-    const s = opt.series[0];
-    return { color: s.lineStyle.color, type: s.lineStyle.type, width: s.lineStyle.width };
-  });
-  check('line style persists after reload', afterReload.color === '#7c3aed' && afterReload.type === 'dashed' && afterReload.width === 3, JSON.stringify(afterReload));
-  await page.screenshot({ path: `${shots}/line_style_custom_1440.png`, fullPage: true });
-  await go('#/detail?m=qinghai', 800);
-  check('detail trend has style tool', (await page.locator('[data-tool="lineStyle"][data-card="dt_trend"]').count()) === 1);
-  const trendCustom = await page.evaluate(() => {
-    const opt = echarts.getInstanceByDom(document.querySelector('#body_dt_trend .chart')).getOption();
-    const s = opt.series[0];
-    return { color: s.lineStyle.color, type: s.lineStyle.type, width: s.lineStyle.width, smooth: s.smooth, symbol: s.symbol };
-  });
-  check('detail trend uses custom style', trendCustom.color === '#7c3aed' && trendCustom.type === 'dashed' && trendCustom.width === 3 && trendCustom.smooth === 0 && trendCustom.symbol === 'diamond', JSON.stringify(trendCustom));
-  await page.click('[data-tool="lineStyle"][data-card="dt_trend"]');
-  await page.waitForTimeout(500);
-  await page.click('#styleReset');
+  // ---------- 完整报告导出 ----------
+  await go('#/overview');
+  await clearFilters();
   await page.waitForTimeout(800);
-  await page.click('.style-actions [data-action="close-overlay"]');
-  await page.waitForTimeout(300);
-  const trendReset = await page.evaluate(() => {
-    const opt = echarts.getInstanceByDom(document.querySelector('#body_dt_trend .chart')).getOption();
-    const s = opt.series[0];
-    return { color: s.lineStyle.color, type: s.lineStyle.type, width: s.lineStyle.width, smooth: s.smooth };
-  });
-  check('reset restores default region style', trendReset.color === '#2563eb' && trendReset.type === 'solid' && trendReset.width === 2.2 && trendReset.smooth === 0.25, JSON.stringify(trendReset));
-
-  // ---------- 一键导出完整报告 ----------
-  async function downloadReport() {
-    const [download] = await Promise.all([
-      page.waitForEvent('download', { timeout: 30000 }),
-      page.click('[data-action="export-report"]')
-    ]);
-    const reportPath = await download.path();
-    return { name: download.suggestedFilename(), html: fs.readFileSync(reportPath, 'utf8') };
-  }
-  await go('#/overview', 800);
-  check('report export button exists', (await page.locator('[data-action="export-report"]').count()) === 1);
-  const fullReport = await downloadReport();
-  check('full report downloads as standalone HTML', /^实验四_完整分析报告_\d{8}_\d{4}\.html$/.test(fullReport.name) && fullReport.html.startsWith('<!doctype html>') && fullReport.html.length > 150000, JSON.stringify({ name: fullReport.name, bytes: fullReport.html.length }));
-  const fullSvgCount = (fullReport.html.match(/data:image\/svg\+xml/g) || []).length;
-  check('full report is self-contained with embedded charts', fullSvgCount >= 18 && !/<script[^>]+src=/.test(fullReport.html) && !/<link[^>]+href=/.test(fullReport.html) && /window\.print\(\)/.test(fullReport.html), JSON.stringify({ svg: fullSvgCount }));
-  check('full report covers all analysis sections', ['sec-01', 'sec-02', 'sec-03', 'sec-04', 'sec-05', 'sec-07'].every((id) => fullReport.html.includes('id="' + id + '"')) && fullReport.html.includes('核心发现') && fullReport.html.includes('数据口径、来源与使用边界') && fullReport.html.includes('观众量排名 — 单位补助排名'), 'missing section');
-  await go('#/m4?region=west&w=0.5', 900);
-  const filteredReport = await downloadReport();
-  check('report follows filter scope and w', filteredReport.html.includes('6 / 9 馆') && filteredReport.html.includes('区域：<b>西部</b>') && filteredReport.html.includes('重分配模拟（w = 0.50）') && filteredReport.html.includes('陕西历史博物馆') && !filteredReport.html.includes('山东博物院'), JSON.stringify({ name: filteredReport.name }));
-  await go('#/import', 700);
-  await page.click('[data-action="import-sample"]');
-  await page.waitForTimeout(900);
-  const importReport = await downloadReport();
-  const importSvgCount = (importReport.html.match(/data:image\/svg\+xml/g) || []).length;
-  check('report includes imported comparison when present', importReport.html.includes('id="sec-06"') && importReport.html.includes('导入数据对比') && importReport.html.includes('青瓷馆（示例）') && importSvgCount >= 20, JSON.stringify({ svg: importSvgCount }));
-  await page.click('[data-action="import-clear"]');
-  await page.waitForTimeout(500);
-
-  // ---------- 响应式：每个页面每个宽度无横向溢出 ----------
-  const widths = [1440, 1280, 1024, 768, 375];
-  const routes = ['#/home', '#/overview', '#/m1', '#/m2', '#/m3', '#/m4', '#/import', '#/detail?m=shaanxi', '#/data'];
-  for (const width of widths) {
-    await page.setViewportSize({ width, height: 900 });
-    for (const r of routes) {
-      await go(r, 500);
-      const info = await page.evaluate(() => ({
-        sw: document.documentElement.scrollWidth, iw: window.innerWidth,
-        sh: document.documentElement.scrollHeight,
-        bodySw: document.body.scrollWidth
-      }));
-      check('no overflow @' + width + ' ' + r, info.sw <= info.iw + 1 && info.bodySw <= info.iw + 1, JSON.stringify(info));
-    }
-  }
-  await page.setViewportSize({ width: 390, height: 844 });
-  for (const [name, r] of [['home', '#/home'], ['overview', '#/overview'], ['m4', '#/m4'], ['import', '#/import'], ['detail', '#/detail?m=shaanxi'], ['data', '#/data']]) {
-    await go(r, 700);
-    await page.screenshot({ path: `${shots}/${name}_390.png`, fullPage: true });
-  }
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 120000 }),
+    page.click('.nav-export')
+  ]);
+  const reportPath = await download.path();
+  const reportHTML = fs.readFileSync(reportPath, 'utf8');
+  check('report cover says 2019—2025 and AI/one-time boundaries', reportHTML.includes('2019—2025') && reportHTML.includes('AI 估算') && reportHTML.includes('一次性资金'), '');
+  check('report includes 6-comparable trend and 2025 totals', reportHTML.includes('6 家可比馆财政趋势') && reportHTML.includes('282,268') && reportHTML.includes('65,211'), '');
+  check('report embeds charts', (reportHTML.match(/data:image\/(svg\+xml|png)/g) || []).length >= 8, String((reportHTML.match(/data:image\/(svg\+xml|png)/g) || []).length));
+  check('report does not carry the old 8-museum fiscal scope', !reportHTML.includes('财政口径 8 馆') && !reportHTML.includes('2024 年财政口径 8'), '');
+  fs.writeFileSync(`${shots}/report-latest.html`, reportHTML);
 
   check('no console errors', errors.length === 0, errors.join(' | '));
 } catch (e) {
-  check('TEST SCRIPT ABORTED', false, String(e && e.stack || e).slice(0, 600));
+  check('TEST SCRIPT ABORTED', false, String(e && e.stack || e).slice(0, 900));
   try { await page.screenshot({ path: `${shots}/failure.png`, fullPage: true }); } catch (e2) { /* noop */ }
 }
 

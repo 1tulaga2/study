@@ -26,48 +26,60 @@ const browser = await chromium.launch({
   headless: true,
   args: ['--allow-file-access-from-files', '--hide-scrollbars']
 });
-const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
-const errors = [];
-page.on('console', (msg) => { if (msg.type() === 'error') errors.push('console: ' + msg.text()); });
-page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-
-await page.goto(url, { waitUntil: 'load' });
-await page.waitForTimeout(1200);
-console.log('TITLE', await page.title());
-console.log('H2', await page.textContent('.page-head h2'));
-console.log('nav active', await page.textContent('.tab.active'));
 
 const pages = [
   ['home', '首页'],
   ['overview', '总览'],
-  ['m1', 'M1 单位补助排名'],
+  ['m1', 'M1 单位拨款排名'],
   ['m2', 'M2 份额偏离'],
-  ['m3', 'M3 分担结构'],
+  ['m3', 'M3 年度变化'],
   ['m4', 'M4 重分配模拟'],
   ['import', '导入对比'],
   ['detail', '馆详情'],
   ['data', '数据说明']
 ];
-for (const [key, label] of pages) {
-  await page.click('.tab[data-nav="' + key + '"]');
-  await page.waitForTimeout(key === 'overview' ? 1000 : 700);
-  const info = await page.evaluate(() => {
-    const view = document.querySelector('#view');
-    const title = view ? view.querySelector('.page-head h2') : null;
-    return {
-      hash: location.hash,
-      title: title ? title.textContent : null,
-      canvases: document.querySelectorAll('#view canvas').length,
-      cards: document.querySelectorAll('#view .card').length,
-      tables: document.querySelectorAll('#view table').length,
-      scrollW: document.documentElement.scrollWidth,
-      innerW: window.innerWidth,
-      scrollH: document.documentElement.scrollHeight
-    };
-  });
-  console.log('PAGE', key, JSON.stringify(info));
-  await page.screenshot({ path: `${shots}/${key}_1440.png`, fullPage: true });
+let totalErrors = 0;
+let overflow = 0;
+
+for (const width of [1440, 390]) {
+  const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 1000 }, deviceScaleFactor: 1 });
+  const errors = [];
+  page.on('console', (msg) => { if (msg.type() === 'error') errors.push('console: ' + msg.text()); });
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+
+  await page.goto(url, { waitUntil: 'load' });
+  await page.waitForTimeout(1200);
+  console.log('TITLE', await page.title());
+  console.log('H2', await page.textContent('.page-head h2'));
+  console.log('nav active', await page.textContent('.tab.active'));
+
+  for (const [key, label] of pages) {
+    await page.click('.tab[data-nav="' + key + '"]');
+    await page.waitForTimeout(key === 'overview' || key === 'data' ? 1200 : 700);
+    const info = await page.evaluate(() => {
+      const view = document.querySelector('#view');
+      const title = view ? view.querySelector('.page-head h2') : null;
+      return {
+        hash: location.hash,
+        title: title ? title.textContent : null,
+        canvases: document.querySelectorAll('#view canvas').length,
+        cards: document.querySelectorAll('#view .card').length,
+        tables: document.querySelectorAll('#view table').length,
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        scrollH: document.documentElement.scrollHeight
+      };
+    });
+    const bad = info.scrollW > info.innerW + 1;
+    if (bad) overflow++;
+    console.log('PAGE', key, width, JSON.stringify(info), bad ? 'OVERFLOW' : '');
+    await page.screenshot({ path: `${shots}/${key}_${width}.png`, fullPage: true });
+  }
+
+  console.log('ERRORS', width, errors.length ? errors.join('\n') : 'none');
+  totalErrors += errors.length;
+  await page.close();
 }
 
-console.log('ERRORS', errors.length ? errors.join('\n') : 'none');
+console.log('SUMMARY errors=' + totalErrors + ' overflow=' + overflow);
 await browser.close();

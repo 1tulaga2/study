@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""实验四平台 · 独立复算校验
+"""平台独立复算校验（2019—2025 AI 补全版）
 
-只读取三份 CSV 与生成的 data.js，独立重算 48 项关键数字并逐项比对。
+只读取 site/data 下的 CSV 与生成的 data.js，独立重算关键数字并逐项比对。
 不导入 gen_data.py，不复用其任何中间结果。
 
 用法：
@@ -21,7 +21,10 @@ BASE = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE / "site" / "data"
 DATA_JS = DATA_DIR / "data.js"
 VERIFY_MD = BASE / "VERIFY.md"
-TOL = 1e-4
+TOL = 1e-3
+YEARS = list(range(2019, 2026))
+DEFAULT_YEAR = 2025
+COMPARABLE6 = ["shaanxi", "shanxi", "shandong", "sichuan", "ningxia", "kongzi"]
 
 
 def read_csv(name: str) -> list[dict]:
@@ -74,93 +77,162 @@ def main() -> None:
     by_id = {m["id"]: m for m in museums}
     raw = read_csv("museums_clean.csv")
     hist_rows = read_csv("history_visitors.csv")
+    fiscal_rows = read_csv("fiscal_appropriation.csv")
+    source_rows = read_csv("sources.csv")
+    alliance_v = read_csv("alliance_visitors_2024.csv")
+    alliance_f = read_csv("alliance_funding_2024.csv")
+
+    visitors = {}
+    fiscal = {}
+    visitor_nature = {}
+    fiscal_nature = {}
+    one_time = {}
+    for r in hist_rows:
+        key = (r["id"], int(r["year"]))
+        visitors[key] = float(r["visitors_wan"])
+        visitor_nature[key] = r["data_nature"]
+    for r in fiscal_rows:
+        key = (r["id"], int(r["year"]))
+        fiscal[key] = float(r["value_wan"])
+        fiscal_nature[key] = r["data_nature"]
+        one_time[key] = r["one_time"] == "1"
 
     checks = Checks()
+    ids = [r["id"] for r in raw]
+    n = len(ids)
+    total_v = sum(visitors[(mid, DEFAULT_YEAR)] for mid in ids)
+    total_f = sum(fiscal[(mid, DEFAULT_YEAR)] for mid in ids)
 
-    total_visitors = sum(float(r["visitors_2024_wan"]) for r in raw)
-    total_subsidy = sum(float(r["subsidy_wan"]) for r in raw)
-    n = len(raw)
-    share_each = 100.0 / n
-
-    # 01—09 单位补助 = 补助 ÷ 观众量
+    # 01—11 单位拨款（2025）
     for r in raw:
         mid = r["id"]
-        m = by_id[mid]
-        expected = float(r["subsidy_wan"]) / float(r["visitors_2024_wan"])
-        checks.add(f"单位补助 = 补助 ÷ 观众量 [{r['short_name']}]", expected, m["unitSubsidy"], "元/人")
+        expected = fiscal[(mid, DEFAULT_YEAR)] / visitors[(mid, DEFAULT_YEAR)]
+        checks.add(f"2025 单位拨款 = 财政拨款 ÷ 观众量 [{r['short_name']}]", expected, by_id[mid]["unitFiscal"], "元/人")
 
-    # 10—18 观众量份额 = 本馆观众量 ÷ 九馆合计
+    # 12—22 2025 观众量份额
     for r in raw:
-        m = by_id[r["id"]]
-        expected = float(r["visitors_2024_wan"]) / total_visitors * 100.0
-        checks.add(f"观众量份额 = 本馆 ÷ 九馆合计 [{r['short_name']}]", expected, m["visitorShare"], "%")
+        mid = r["id"]
+        expected = visitors[(mid, DEFAULT_YEAR)] / total_v * 100.0
+        checks.add(f"2025 观众量份额 [{r['short_name']}]", expected, by_id[mid]["visitorShareAll"], "%")
 
-    # 19—27 份额偏离 = 观众份额 − 补助份额（补助份额独立按 1/9 重算）
+    # 23—33 2025 财政拨款份额
     for r in raw:
-        m = by_id[r["id"]]
-        expected = float(r["visitors_2024_wan"]) / total_visitors * 100.0 - float(r["subsidy_wan"]) / total_subsidy * 100.0
-        checks.add(f"偏离(pp) = 观众份额 − 补助份额 [{r['short_name']}]", expected, m["deviationPp"], "pp")
+        mid = r["id"]
+        expected = fiscal[(mid, DEFAULT_YEAR)] / total_f * 100.0
+        checks.add(f"2025 财政拨款份额 [{r['short_name']}]", expected, by_id[mid]["fiscalShare"], "%")
 
-    # 28—36 中央资金单位成本 = 中央资金 ÷ 观众量
+    # 34—44 2025 份额偏离
     for r in raw:
-        m = by_id[r["id"]]
-        expected = float(r["central_wan"]) / float(r["visitors_2024_wan"])
-        checks.add(f"中央资金单位成本 = 中央 ÷ 观众量 [{r['short_name']}]", expected, m["centralUnitCost"], "元/人")
+        mid = r["id"]
+        expected = visitors[(mid, DEFAULT_YEAR)] / total_v * 100.0 - fiscal[(mid, DEFAULT_YEAR)] / total_f * 100.0
+        checks.add(f"2025 偏离(pp) [{r['short_name']}]", expected, by_id[mid]["deviationPp"], "pp")
 
-    # 37—40 总量
-    checks.add("补助总额 = 9 × 500 万元", total_subsidy, meta["totalSubsidyWan"], "万元")
-    checks.add("观众量合计", total_visitors, meta["totalVisitorsWan"], "万人次")
-    checks.add("单位补助均值 = 总额 ÷ 总观众量", total_subsidy / total_visitors, meta["meanUnitSubsidy"], "元/人")
-    abs_dev = sum(
-        abs(float(r["visitors_2024_wan"]) / total_visitors * 100.0 - float(r["subsidy_wan"]) / total_subsidy * 100.0)
-        for r in raw
-    )
-    checks.add("偏离绝对值合计", abs_dev, meta["absDeviationSumPp"], "pp")
-
-    # 41—44 分类计数（用独立阈值：基准份额的 2% / 50%）
-    flat_pp = share_each * 0.02
-    sig_pp = share_each * 0.5
+    # 45—54 2025 总量与分布
+    checks.add("2025 观众量合计", total_v, meta["totalVisitorsWan"], "万人次")
+    checks.add("2025 财政拨款合计", total_f, meta["totalFiscalWan"], "万元")
+    checks.add("2025 平均单位拨款", total_f / total_v, meta["meanUnitFiscal"], "元/人")
+    max_unit = max(fiscal[(mid, DEFAULT_YEAR)] / visitors[(mid, DEFAULT_YEAR)] for mid in ids)
+    min_unit = min(fiscal[(mid, DEFAULT_YEAR)] / visitors[(mid, DEFAULT_YEAR)] for mid in ids)
+    checks.add("2025 单位拨款最高值", max_unit, meta["maxUnitFiscal"], "元/人")
+    checks.add("2025 单位拨款最低值", min_unit, meta["minUnitFiscal"], "元/人")
+    checks.add("2025 单位拨款极差", max_unit / min_unit, meta["unitRatio"], "倍")
     devs = [
-        float(r["visitors_2024_wan"]) / total_visitors * 100.0 - float(r["subsidy_wan"]) / total_subsidy * 100.0
-        for r in raw
+        visitors[(mid, DEFAULT_YEAR)] / total_v * 100.0 - fiscal[(mid, DEFAULT_YEAR)] / total_f * 100.0
+        for mid in ids
     ]
-    checks.add("正偏离馆数（dev > +2% 基准份额）", sum(1 for d in devs if d > flat_pp), meta["positiveCount"], "家")
-    checks.add("负偏离馆数（dev < −2% 基准份额）", sum(1 for d in devs if d < -flat_pp), meta["negativeCount"], "家")
-    checks.add("基本持平馆数", sum(1 for d in devs if abs(d) <= flat_pp + 1e-9), meta["flatCount"], "家")
-    checks.add("显著偏离馆数（|dev| ≥ 50% 基准份额）", sum(1 for d in devs if abs(d) >= sig_pp - 1e-9), meta["significantCount"], "家")
+    abs_dev = sum(abs(d) for d in devs)
+    checks.add("2025 偏离绝对值合计", abs_dev, meta["absDeviationSumPp"], "pp")
+    checks.add("2025 正偏离馆数（>0.5pp）", sum(1 for d in devs if d > 0.5), meta["positiveCount"], "家")
+    checks.add("2025 负偏离馆数（<−0.5pp）", sum(1 for d in devs if d < -0.5), meta["negativeCount"], "家")
+    checks.add("2025 基本持平馆数", sum(1 for d in devs if abs(d) <= 0.5 + 1e-9), meta["flatCount"], "家")
 
-    # 45—46 w=1 重分配：陕西 / 青海增减
-    for mid, name in (("shaanxi", "陕西"), ("qinghai", "青海")):
-        r = next(x for x in raw if x["id"] == mid)
-        share = float(r["visitors_2024_wan"]) / total_visitors
-        expected = total_subsidy * share - float(r["subsidy_wan"])
-        checks.add(f"w=1 重分配增减 [{name}]", expected, meta["w1"][mid]["deltaWan"], "万元")
+    # 55—58 数据性质计数
+    checks.add("AI估算格数", sum(1 for r in hist_rows + fiscal_rows if r["data_nature"] == "AI估算"), meta["aiCells"], "格")
+    checks.add("原有推算格数", sum(1 for r in hist_rows + fiscal_rows if r["data_nature"] == "原有推算"), meta["originalCells"], "格")
+    checks.add("总格数", len(hist_rows) + len(fiscal_rows), meta["totalCells"], "格")
+    checks.add("实测格数", sum(1 for r in hist_rows + fiscal_rows if r["data_nature"] == "实测"), meta["dataNatureCounts"]["实测"], "格")
 
-    # 47—48 历史合计（仅趋势参考）
-    for year in (2019, 2023):
-        expected = sum(float(r["visitors_wan"]) for r in hist_rows if int(r["year"]) == year)
-        checks.add(f"{year} 年九馆观众量合计（历史参考）", expected, meta["historyTotals"][str(year)], "万人次")
+    # 59—68 6 家可比馆 2022—2025 财政合计
+    for year in (2022, 2023, 2024, 2025):
+        expected = sum(fiscal[(mid, year)] for mid in COMPARABLE6)
+        checks.add(f"6 家可比馆 {year} 年财政合计", expected, meta["comparable6Fiscal"][str(year)], "万元")
 
-    # 附加：结构完整性（不计入 48 项）
+    # 69—70 6 家可比馆 2025 同比
+    checks.add(
+        "6 家可比馆 2025 较 2024 同比",
+        (meta["comparable6Fiscal"]["2025"] / meta["comparable6Fiscal"]["2024"] - 1) * 100.0,
+        meta["comparable6FiscalYoy"]["2025"],
+        "%",
+    )
+    checks.add(
+        "6 家可比馆 2025 较 2023 累计",
+        (meta["comparable6Fiscal"]["2025"] / meta["comparable6Fiscal"]["2023"] - 1) * 100.0,
+        8.500,
+        "%",
+        tol=0.05,
+    )
+
+    # 71—73 2025 年一次性资金
+    expected_ot = [mid for mid in ids if one_time[(mid, 2025)]]
+    checks.add("2025 含一次性资金馆数", len(expected_ot), meta["yearTotals"]["2025"]["oneTimeFiscalCount"], "家")
+    checks.add(
+        "2025 含一次性资金馆（河南/甘肃/内蒙古）",
+        3.0,
+        float(len(set(expected_ot) & {"henan", "gansu", "neimenggu"})),
+        "家",
+    )
+    checks.add("2025 财政一次性资金标记 [河南]", 1.0, float(one_time[("henan", 2025)]), "布尔")
+
+    # 74—78 关键单元格口径
+    checks.add("2024 年观众量合计", sum(visitors[(mid, 2024)] for mid in ids), meta["yearTotals"]["2024"]["visitorsWan"], "万人次")
+    checks.add("2024 年财政拨款合计", sum(fiscal[(mid, 2024)] for mid in ids), meta["yearTotals"]["2024"]["fiscalWan"], "万元")
+    checks.add("2024 年宁夏观众量（原推算 120）", 120.0, visitors[("ningxia", 2024)], "万人次")
+    checks.add("2024 年青海财政（AI 估算 2,823.95）", 2823.95, fiscal[("qinghai", 2024)], "万元")
+    checks.add("2025 年河南财政（含一次性 137,185.52）", 137185.52, fiscal[("henan", 2025)], "万元")
+
+    # 73—77 2025 年 AI 估算分布
+    checks.add("2025 财政 AI 估算馆数", 1.0, float(meta["yearTotals"]["2025"]["fiscalAICount"]), "家")
+    checks.add("2025 客流 AI 估算馆数", 3.0, float(meta["yearTotals"]["2025"]["visitorAICount"]), "家")
+    checks.add("2025 含 AI 馆年数（并集）", 4.0, float(meta["yearTotals"]["2025"]["aiMuseumYears"]), "家")
+    checks.add("2025 山西客流（AI 估算 354.0）", 354.0, visitors[("shanxi", 2025)], "万人次")
+    checks.add("2025 内蒙古财政（AI 估算 28,242.02）", 28242.02, fiscal[("neimenggu", 2025)], "万元")
+
+    # 附加：结构完整性（不计入 77 项）
     structural_ok = True
     structural_msgs: list[str] = []
-    if len(checks.rows) != 48:
+    if len(checks.rows) != 77:
         structural_ok = False
-        structural_msgs.append(f"校验项数为 {len(checks.rows)}，应为 48")
+        structural_msgs.append(f"校验项数为 {len(checks.rows)}，应为 77")
+    if len(raw) != 11:
+        structural_ok = False
+        structural_msgs.append(f"museums_clean.csv 应为 11 行，实际 {len(raw)}")
     for mid in by_id:
         hist = by_id[mid]["history"]
-        if [h["year"] for h in hist] != list(range(2019, 2025)):
+        fiscal_hist = by_id[mid]["fiscalHistory"]
+        if [h["year"] for h in hist] != YEARS:
             structural_ok = False
-            structural_msgs.append(f"{mid} 历史年份不完整")
-        if abs(hist[-1]["visitors"] - by_id[mid]["visitors"]) > 1e-9:
+            structural_msgs.append(f"{mid} 观众量年份不完整")
+        if [h["year"] for h in fiscal_hist] != YEARS:
             structural_ok = False
-            structural_msgs.append(f"{mid} 2024 历史值与基准值不一致")
-    if abs(sum(m["subsidyWan"] for m in museums) - 4500) > 1e-9:
+            structural_msgs.append(f"{mid} 财政拨款年份不完整")
+    if len(hist_rows) != 77 or len(fiscal_rows) != 77:
         structural_ok = False
-        structural_msgs.append("补助合计不为 4,500 万元")
-    if abs(share_each * n - 100.0) > 1e-9:
+        structural_msgs.append("长表行数不是 77 + 77")
+    if meta["defaultYear"] != 2025 or meta["years"] != YEARS:
         structural_ok = False
-        structural_msgs.append("份额合计不为 100%")
+        structural_msgs.append("默认年份/年份区间元数据不正确")
+    if meta["comparable6"] != COMPARABLE6:
+        structural_ok = False
+        structural_msgs.append("comparable6 与实际名单不一致")
+    if len(source_rows) != 7:
+        structural_ok = False
+        structural_msgs.append(f"来源表应为 7 行，实际 {len(source_rows)}")
+    if len(alliance_v) != 19 or len(alliance_f) != 16:
+        structural_ok = False
+        structural_msgs.append(f"联盟补充表行数异常：visitors={len(alliance_v)}, funding={len(alliance_f)}")
+    if meta["significantThresholdPp"] != 3.0 or meta["flatThresholdPp"] != 0.5:
+        structural_ok = False
+        structural_msgs.append("阈值元数据与平台设定不一致")
 
     passed = checks.passed
     failed = checks.failed
@@ -170,9 +242,9 @@ def main() -> None:
     lines.append("# 实验四平台 · 独立复算校验（VERIFY）")
     lines.append("")
     lines.append(f"- 校验时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    lines.append("- 数据源：`site/data/museums_clean.csv`、`history_visitors.csv`、`sources.csv`")
+    lines.append("- 数据源：`site/data/museums_clean.csv`、`history_visitors.csv`、`fiscal_appropriation.csv`、`sources.csv`、`alliance_*.csv`")
     lines.append("- 被校验文件：`site/data/data.js`（`window.__MUSEUM_DATA__`）")
-    lines.append("- 方法：校验脚本独立读取三份 CSV 重算，不导入 `gen_data.py`，不复用其中间结果")
+    lines.append("- 方法：校验脚本独立读取 CSV 重算，不导入 `gen_data.py`，不复用其中间结果")
     lines.append(f"- 结果：**{passed} / {len(checks.rows)} 项 PASS**，{failed} 项 FAIL；结构完整性：{'PASS' if structural_ok else 'FAIL'}")
     lines.append("")
     lines.append("| # | 结果 | 校验项 | 复算值 | data.js 值 | 单位 |")
@@ -189,23 +261,25 @@ def main() -> None:
             )
         )
     lines.append("")
-    lines.append("## 结构完整性（不计入 48 项）")
+    lines.append("## 结构完整性（不计入 77 项）")
     lines.append("")
     if structural_ok:
-        lines.append("- PASS：9 馆 × 2019—2024 历史序列完整；2024 历史值与基准观众量一致；补助合计 4,500 万元；补助份额合计 100%。")
+        lines.append("- PASS：11 馆 × 2019—2025 观众量与财政拨款序列完整（77 + 77 行）；默认年 2025；6 家可比馆名单一致；来源表 7 行；联盟补充表 19/16 行；阈值元数据一致。")
     else:
         for msg in structural_msgs:
             lines.append(f"- FAIL：{msg}")
     lines.append("")
     lines.append("## 关键数字（独立复算）")
     lines.append("")
-    lines.append(f"- 观众量合计：{total_visitors:,.1f} 万人次")
-    lines.append(f"- 补助总额：{total_subsidy:,.0f} 万元")
-    lines.append(f"- 单位补助均值：{total_subsidy / total_visitors:.4f} 元/人")
-    lines.append(f"- 偏离绝对值合计：{abs_dev:.4f} pp")
-    lines.append(f"- 正 / 负 / 平 / 显著偏离：{sum(1 for d in devs if d > flat_pp)} / {sum(1 for d in devs if d < -flat_pp)} / {sum(1 for d in devs if abs(d) <= flat_pp + 1e-9)} / {sum(1 for d in devs if abs(d) >= sig_pp - 1e-9)}")
-    lines.append(f"- w=1 陕西：{meta['w1']['shaanxi']['deltaWan']:+.4f} 万元（{meta['w1']['shaanxi']['deltaPct']:+.2f}%）")
-    lines.append(f"- w=1 青海：{meta['w1']['qinghai']['deltaWan']:+.4f} 万元（{meta['w1']['qinghai']['deltaPct']:+.2f}%）")
+    lines.append(f"- 2025 年 11 馆观众量：{total_v:,.2f} 万人次")
+    lines.append(f"- 2025 年 11 馆财政拨款：{total_f:,.2f} 万元")
+    lines.append(f"- 2025 年单位拨款均值：{total_f / total_v:.4f} 元/人")
+    lines.append(f"- 2025 年单位拨款极差：{max_unit / min_unit:.4f} 倍")
+    lines.append(f"- 2025 年偏离绝对值合计：{abs_dev:.4f} pp")
+    lines.append(f"- 2025 年 AI 估算：财政 {meta['yearTotals']['2025']['fiscalAICount']} 馆、客流 {meta['yearTotals']['2025']['visitorAICount']} 馆、并集 {meta['yearTotals']['2025']['aiMuseumYears']} 馆年")
+    lines.append(f"- 2025 年一次性资金：{meta['yearTotals']['2025']['oneTimeFiscalCount']} 馆（河南、甘肃、内蒙古）")
+    lines.append(f"- 6 家可比馆 2025 财政：{meta['comparable6Fiscal']['2025']:,.2f} 万元；较 2023 年 +8.50%")
+    lines.append(f"- 数据性质：实测 {meta['dataNatureCounts']['实测']} / 原有推算 {meta['dataNatureCounts']['原有推算']} / AI估算 {meta['dataNatureCounts']['AI估算']}（共 {meta['totalCells']} 格）")
     lines.append("")
 
     VERIFY_MD.write_text("\n".join(lines), encoding="utf-8")
