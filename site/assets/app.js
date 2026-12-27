@@ -24,7 +24,7 @@
   M.forEach(function (m) { byId[m.id] = m; });
 
   var FONT = "'Microsoft YaHei','PingFang SC','Noto Sans SC','Segoe UI',sans-serif";
-  var BUILD_LABEL = '构建 2026-12-26 · 正式数据版 v2.0';
+  var BUILD_LABEL = '构建 2026-12-27 · 正式数据版 v2.0';
   var REGION_META = {
     west: { label: '西部', color: '#2563eb', ink: '#1d4ed8', soft: '#eff6ff' },
     central: { label: '中部', color: '#14b8a6', ink: '#0f766e', soft: '#f0fdfa' },
@@ -3089,7 +3089,7 @@
   function topbarHTML() {
     return '<header class="topbar"><div class="shell topbar-inner">' +
       '<a class="brand brand-link" href="#/home" data-nav="home" title="回到首页"><div class="brand-mark" aria-hidden="true">' + ICON.river + '</div><div class="brand-text"><h1>' + esc(META.title) + '</h1><p>11 家重点馆 · 2019—2025 客流与财政拨款 · 154 格完整面板（含 AI 估算）</p></div></a>' +
-      '<div class="top-meta"><span class="ver">' + esc(META.version) + '</span><span class="pill">离线可用</span><span class="pill">基准年 2025</span><span class="pill" title="界面版本标识">' + esc(BUILD_LABEL) + '</span></div></div></header>';
+      '<div class="top-meta"><span class="pill">离线可用</span><span class="pill">基准年 2025</span><span class="pill" title="界面版本标识">' + esc(BUILD_LABEL) + '</span></div></div></header>';
   }
   function navHTML() {
     var items = [

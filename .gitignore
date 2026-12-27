@@ -17,3 +17,4 @@ Thumbs.db
 
 # 临时报告生成文件
 docs/screenshots/_*
+docs/screenshots/report-latest.html
