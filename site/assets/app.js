@@ -67,8 +67,9 @@
     data: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
     download: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>',
     close: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
-    back: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
-    chevron: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+  back: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  next: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
     x: '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
     insight: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.4 1 2.5h6c0-1.1.3-1.8 1-2.5A6 6 0 0 0 12 3z"/></svg>',
     filter: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16l-6 7v5l-4 2v-7L4 6z"/></svg>',
@@ -3089,16 +3090,17 @@
   function topbarHTML() {
     return '<header class="topbar"><div class="shell topbar-inner">' +
       '<a class="brand brand-link" href="#/home" data-nav="home" title="回到首页"><div class="brand-mark" aria-hidden="true">' + ICON.river + '</div><div class="brand-text"><h1>' + esc(META.title) + '</h1><p>11 家重点馆 · 2019—2025 客流与财政拨款 · 154 格完整面板（含 AI 估算）</p></div></a>' +
-      '<div class="top-meta"><span class="pill">离线可用</span><span class="pill">基准年 2025</span><span class="pill" title="界面版本标识">' + esc(BUILD_LABEL) + '</span></div></div></header>';
+      '<div class="topbar-right"><div class="top-meta"><span class="pill">离线可用</span><span class="pill">基准年 2025</span><span class="pill" title="界面版本标识">' + esc(BUILD_LABEL) + '</span></div>' +
+      '<button type="button" class="btn primary small nav-export" data-action="export-report" title="一键导出完整分析报告（HTML，可打开后打印 / 另存为 PDF）">' + ICON.report + '导出报告</button></div></div></header>';
   }
   function navHTML() {
     var items = [
       ['home', '', '首页'], ['overview', '', '总览'], ['m1', 'M1', '单位拨款排名'], ['m2', 'M2', '份额偏离'], ['m3', 'M3', '年度变化'],
       ['m4', 'M4', '重分配模拟'], ['import', '', '导入对比'], ['detail', '', '馆详情'], ['data', '', '数据说明']
     ];
-    return '<div class="shell navwrap"><div class="navrow"><nav class="tabs" aria-label="页面导航">' + items.map(function (it) {
+    return '<div class="shell navwrap"><div class="navrow"><button type="button" class="nav-scroll nav-scroll-prev" data-action="scroll-tabs" data-dir="-1" aria-label="菜单向左移动" title="菜单向左移动">' + ICON.back + '</button><nav class="tabs" aria-label="页面导航">' + items.map(function (it) {
       return '<button type="button" class="tab" data-nav="' + it[0] + '">' + (it[1] ? '<span class="tab-code">' + it[1] + '</span>' : '') + it[2] + '</button>';
-    }).join('') + '</nav><button type="button" class="btn primary small nav-export" data-action="export-report" title="一键导出完整分析报告（HTML，可打开后打印 / 另存为 PDF）">' + ICON.report + '导出报告</button></div></div>';
+    }).join('') + '</nav><button type="button" class="nav-scroll nav-scroll-next" data-action="scroll-tabs" data-dir="1" aria-label="菜单向右移动" title="菜单向右移动">' + ICON.next + '</button></div></div>';
   }
   function buildShell() {
     root.innerHTML = topbarHTML() +
@@ -3113,6 +3115,48 @@
       t.classList.toggle('active', active);
       if (active) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
     });
+    ensureActiveTabVisible();
+  }
+  function updateNavScroll() {
+    var nav = document.querySelector('.navrow');
+    var tabs = document.querySelector('.tabs');
+    if (!nav || !tabs) return;
+    var max = Math.max(0, tabs.scrollWidth - tabs.clientWidth);
+    var can = max > 2;
+    nav.classList.toggle('can-scroll', can);
+    var prev = nav.querySelector('.nav-scroll-prev');
+    var next = nav.querySelector('.nav-scroll-next');
+    if (prev) {
+      prev.disabled = tabs.scrollLeft <= 2;
+      prev.setAttribute('aria-disabled', prev.disabled ? 'true' : 'false');
+    }
+    if (next) {
+      next.disabled = tabs.scrollLeft >= max - 2;
+      next.setAttribute('aria-disabled', next.disabled ? 'true' : 'false');
+    }
+  }
+  function ensureActiveTabVisible() {
+    var tabs = document.querySelector('.tabs');
+    var active = tabs && tabs.querySelector('.tab.active');
+    if (!tabs || !active) return;
+    var tr = tabs.getBoundingClientRect();
+    var ar = active.getBoundingClientRect();
+    var pad = 6;
+    if (ar.left < tr.left + pad) tabs.scrollLeft -= (tr.left + pad - ar.left);
+    else if (ar.right > tr.right - pad) tabs.scrollLeft += (ar.right - tr.right + pad);
+    updateNavScroll();
+  }
+  function scrollTabs(dir) {
+    var tabs = document.querySelector('.tabs');
+    if (!tabs) return;
+    var max = Math.max(0, tabs.scrollWidth - tabs.clientWidth);
+    if (max <= 2) return;
+    var step = Math.max(150, Math.round(tabs.clientWidth * 0.62));
+    var target = Math.max(0, Math.min(max, tabs.scrollLeft + dir * step));
+    if (tabs.scrollTo) tabs.scrollTo({ left: target, behavior: 'smooth' });
+    else tabs.scrollLeft = target;
+    clearTimeout(scrollTabs._timer);
+    scrollTabs._timer = setTimeout(updateNavScroll, 360);
   }
   function positionMuseumMenu() {
     if (!ui.msOpen) return;
@@ -3241,6 +3285,7 @@
     if (action === 'import-sample') { ui.importFileName = '示例数据.csv'; runImport(IMPORT_SAMPLE_CSV, '示例数据.csv'); return; }
     if (action === 'import-clear') { clearImport(); return; }
     if (action === 'import-template') { downloadImportTemplate(); return; }
+    if (action === 'scroll-tabs') { scrollTabs(parseInt(el.dataset.dir, 10) || 0); return; }
     if (action === 'export-report') { exportFullReport(); return; }
     if (action === 'sort') {
       var tableId = el.dataset.table, key = el.dataset.key;
@@ -3341,6 +3386,8 @@
     parseHash();
     if (location.hash !== buildHash()) history.replaceState(null, '', buildHash());
     buildShell();
+    var tabsEl = document.querySelector('.tabs');
+    if (tabsEl) tabsEl.addEventListener('scroll', debounce(updateNavScroll, 80));
     renderAll();
     window.addEventListener('hashchange', onHashChange);
     window.addEventListener('resize', debounce(function () {
@@ -3348,6 +3395,7 @@
       charts.forEach(function (c) { try { c.resize(); } catch (e) { /* noop */ } });
       modalCharts.forEach(function (c) { try { c.resize(); } catch (e) { /* noop */ } });
       positionMuseumMenu();
+      ensureActiveTabVisible();
     }, 120));
     document.addEventListener('click', onDocClick);
     document.addEventListener('keydown', onKeyDown);

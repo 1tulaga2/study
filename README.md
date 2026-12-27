@@ -106,7 +106,7 @@ tools/
   e2e/
     package.json                 # playwright-core 依赖（使用本机 Chrome/Edge）
     smoke.mjs                    # 9 页渲染 / 控制台错误 / 横向溢出（1440 + 390）
-    interactions.mjs             # 年份/数据性质/馆类筛选、联动、详情、M3/M4、导入、报告导出（63 项）
+  interactions.mjs             # 年份/数据性质/馆类筛选、联动、详情、M3/M4、导入、报告导出、移动端菜单滚动（69 项）
     report_pdf.mjs               # 示例报告 HTML → PDF（本机 Chrome）
 raw/
   黄河流域9省博物馆_2019-2025面板_AI补全版_长表.csv
@@ -179,7 +179,7 @@ python tools/validate.py --quiet    # 只打印汇总
 ```
 
 当前校验结果：**77 / 77 PASS**，结构完整性 PASS；明细见 `VERIFY.md`。
-无头浏览器验收：smoke **9 页 × 1440/390，0 控制台错误、0 横向溢出**；interactions **63 / 63 PASS**（明细见 `docs/browser-checks.txt`）。
+无头浏览器验收：smoke **9 页 × 1440/390，0 控制台错误、0 横向溢出**；interactions **69 / 69 PASS**（明细见 `docs/browser-checks.txt`；含移动端导出按钮位置与菜单左右滚动检查）。
 
 无头浏览器验收（可选，需要 Node 与本机 Chrome/Edge；只安装 playwright-core，不下载浏览器）：
 

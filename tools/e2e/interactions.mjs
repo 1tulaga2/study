@@ -258,6 +258,64 @@ try {
   check('report does not carry the old 8-museum fiscal scope', !reportHTML.includes('财政口径 8 馆') && !reportHTML.includes('2024 年财政口径 8'), '');
   fs.writeFileSync(`${shots}/report-latest.html`, reportHTML);
 
+  // ---------- 移动端导航：导出按钮上移 + 菜单左右滚动 ----------
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const mobileErrors = [];
+  mobile.on('console', (msg) => { if (msg.type() === 'error') mobileErrors.push('console: ' + msg.text()); });
+  mobile.on('pageerror', (e) => mobileErrors.push('pageerror: ' + e.message));
+  await mobile.goto(url + '#/home', { waitUntil: 'load' });
+  await mobile.waitForTimeout(900);
+  const navLayout = await mobile.evaluate(() => {
+    const tabs = document.querySelector('.tabs');
+    const exp = document.querySelector('.nav-export');
+    const prev = document.querySelector('.nav-scroll-prev');
+    const next = document.querySelector('.nav-scroll-next');
+    const tr = tabs.getBoundingClientRect();
+    const er = exp.getBoundingClientRect();
+    const overlap = !(er.right <= tr.left || er.left >= tr.right || er.bottom <= tr.top || er.top >= tr.bottom);
+    const rows = new Set(Array.from(tabs.querySelectorAll('.tab')).map((t) => Math.round(t.getBoundingClientRect().top))).size;
+    return {
+      exportAbove: er.bottom <= tr.top + 1,
+      overlap,
+      rows,
+      canScroll: document.querySelector('.navrow').classList.contains('can-scroll'),
+      scrollable: tabs.scrollWidth > tabs.clientWidth + 2,
+      prevShown: getComputedStyle(prev).display !== 'none',
+      nextShown: getComputedStyle(next).display !== 'none',
+      pageOverflow: document.documentElement.scrollWidth > window.innerWidth + 1
+    };
+  });
+  check('mobile: export button is above menu and does not overlap tabs', navLayout.exportAbove && !navLayout.overlap, JSON.stringify(navLayout));
+  check('mobile: menu stays single-row, scrollable, with left/right controls', navLayout.canScroll && navLayout.scrollable && navLayout.prevShown && navLayout.nextShown && navLayout.rows === 1, JSON.stringify(navLayout));
+  const navBefore = await mobile.evaluate(() => Math.round(document.querySelector('.tabs').scrollLeft));
+  await mobile.click('.nav-scroll-next');
+  await mobile.waitForTimeout(550);
+  const navAfterNext = await mobile.evaluate(() => ({ left: Math.round(document.querySelector('.tabs').scrollLeft), prevDisabled: document.querySelector('.nav-scroll-prev').disabled }));
+  check('mobile: right arrow scrolls the menu to the right', navAfterNext.left > navBefore + 20 && !navAfterNext.prevDisabled, JSON.stringify({ navBefore, navAfterNext }));
+  await mobile.click('.nav-scroll-prev');
+  await mobile.waitForTimeout(550);
+  const navAfterPrev = await mobile.evaluate(() => Math.round(document.querySelector('.tabs').scrollLeft));
+  check('mobile: left arrow scrolls the menu back', navAfterPrev < navAfterNext.left - 20 || navAfterPrev === 0, JSON.stringify({ navAfterNext, navAfterPrev }));
+  await mobile.click('.tab[data-nav="data"]');
+  await mobile.waitForTimeout(900);
+  const navAfterData = await mobile.evaluate(() => {
+    const tabs = document.querySelector('.tabs');
+    const active = document.querySelector('.tab.active');
+    const tr = tabs.getBoundingClientRect();
+    const ar = active.getBoundingClientRect();
+    return {
+      hash: location.hash,
+      active: active.textContent.trim(),
+      activeVisible: ar.left >= tr.left - 1 && ar.right <= tr.right + 1,
+      exportVisible: !!document.querySelector('.nav-export'),
+      pageOverflow: document.documentElement.scrollWidth > window.innerWidth + 1
+    };
+  });
+  check('mobile: active menu item remains visible after navigation', navAfterData.hash === '#/data' && navAfterData.activeVisible && navAfterData.exportVisible, JSON.stringify(navAfterData));
+  check('mobile: no page horizontal overflow after menu scrolling', !navLayout.pageOverflow && !navAfterData.pageOverflow, JSON.stringify({ navLayout: navLayout.pageOverflow, navAfterData: navAfterData.pageOverflow }));
+  await mobile.close();
+  for (const err of mobileErrors) errors.push('mobile ' + err);
+
   check('no console errors', errors.length === 0, errors.join(' | '));
 } catch (e) {
   check('TEST SCRIPT ABORTED', false, String(e && e.stack || e).slice(0, 900));
