@@ -18,3 +18,5 @@ Thumbs.db
 # 临时报告生成文件
 docs/screenshots/_*
 docs/screenshots/report-latest.html
+# 个人结课报告（含姓名 / 学号）与生成中间件：仅本地保存，不推送到公开仓库
+docs/结课报告/
