@@ -3090,7 +3090,7 @@
   function topbarHTML() {
     return '<header class="topbar"><div class="shell topbar-inner">' +
       '<a class="brand brand-link" href="#/home" data-nav="home" title="回到首页"><div class="brand-mark" aria-hidden="true">' + ICON.river + '</div><div class="brand-text"><h1>' + esc(META.title) + '</h1><p>11 家重点馆 · 2019—2025 客流与财政拨款 · 154 格完整面板（含 AI 估算）</p></div></a>' +
-      '<div class="topbar-right"><div class="top-meta"><span class="pill">离线可用</span><span class="pill">基准年 2025</span><span class="pill" title="界面版本标识">' + esc(BUILD_LABEL) + '</span></div>' +
+      '<div class="topbar-right"><div class="top-meta"><span class="pill">离线可用</span><span class="pill">基准年 2025</span></div>' +
       '<button type="button" class="btn primary small nav-export" data-action="export-report" title="一键导出完整分析报告（HTML，可打开后打印 / 另存为 PDF）">' + ICON.report + '导出报告</button></div></div></header>';
   }
   function navHTML() {
